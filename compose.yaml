@@ -1,0 +1,20 @@
+services:
+  firelight:
+    image: firelight:0.1.0-beta.1
+    pull_policy: never
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${FIRELIGHT_PORT:-8080}:3000"
+    volumes:
+      - data:/data
+      - settings:/config
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/.next/cache
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+
+volumes:
+  data:
+  settings:

@@ -1,0 +1,2712 @@
+/* FireLight interface: library (docs/mockups/Main.dc.html) and scroll reader
+   (docs/mockups/ReaderScroll.dc.html). Tokens live in globals.css. */
+
+:root {
+  --badge: var(--accent);
+  --on-badge: var(--on-accent);
+}
+
+.fl-boot {
+  min-height: 100dvh;
+}
+
+/* Before a reader's library opens: signed out, sign-in needed, turned off. */
+.fl-gate {
+  min-height: 100dvh;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: calc(24px + env(safe-area-inset-top)) 24px calc(24px + env(safe-area-inset-bottom));
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.fl-gate h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.fl-gate p {
+  margin: 0;
+  max-width: 34ch;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.fl-gate .fl-primary {
+  display: inline-flex;
+  align-items: center;
+  text-decoration: none;
+}
+
+.fl-gate .fl-gate-form {
+  width: min(100%, 340px);
+  text-align: left;
+}
+
+/* The library scrolls inside its shell. Keep gestures on the header, footer,
+   or beyond the ends of the list from moving the document on iOS. */
+html:has(.fl-app),
+body:has(.fl-app) {
+  overflow: hidden;
+  overscroll-behavior-y: none;
+}
+
+/* The library uses the width of a desktop or a landscape tablet, up to a
+   limit where rows of covers stop being easy to scan. The left and right
+   safe-area insets keep it clear of an iPhone's notch in landscape. */
+.fl-app {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  max-width: 1480px;
+  margin: 0 auto;
+  padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
+  box-sizing: border-box;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.fl-icon-button {
+  width: var(--touch);
+  height: var(--touch);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: transparent;
+  border: 0;
+  border-radius: var(--radius);
+  color: var(--text);
+  flex-shrink: 0;
+}
+
+.fl-icon-button.fl-narrow {
+  width: 36px;
+}
+
+.fl-icon-button:hover,
+.fl-text-button:hover {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+.fl-text-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 32px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+}
+
+.fl-primary {
+  min-height: 40px;
+  padding: 0 14px;
+  border: 0;
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 14px;
+  font-weight: 600;
+  box-shadow: var(--elev-1), var(--raise-highlight);
+}
+
+.fl-grow {
+  flex-grow: 1;
+}
+
+.fl-muted-small {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+/* ---- Library header ---------------------------------------------------- */
+
+.fl-top {
+  padding: calc(14px + env(safe-area-inset-top)) 16px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.fl-top-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.fl-top-row h1 {
+  margin: 0 4px 0 0;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+.fl-back {
+  min-height: var(--touch);
+  margin-left: -6px;
+  font-size: 15px;
+}
+
+.fl-collection-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+/* Search beside "Library": it takes what the row can spare, up to 340 px. */
+.fl-search {
+  position: relative;
+  flex: 0 1 340px;
+  min-width: 0;
+}
+
+.fl-search input {
+  width: 100%;
+  height: 36px;
+  padding: 0 34px 0 32px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--field);
+  box-shadow: var(--well-shadow);
+  color: var(--text);
+  font: inherit;
+  /* 16 px: Safari zooms into smaller text fields. */
+  font-size: 16px;
+  appearance: none;
+}
+
+.fl-search input::placeholder {
+  color: var(--muted);
+}
+
+.fl-search input::-webkit-search-cancel-button,
+.fl-search input::-webkit-search-decoration {
+  appearance: none;
+  display: none;
+}
+
+.fl-search-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+
+/* A full touch target, a little larger than the box it sits in. */
+.fl-search-clear {
+  position: absolute;
+  right: -4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--touch);
+  height: var(--touch);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+/* A dot on the sort button: the shelf is sorted or narrowed. */
+.fl-sort-button {
+  position: relative;
+}
+
+.fl-dot {
+  position: absolute;
+  top: 9px;
+  right: 8px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text);
+}
+
+.fl-sort-menu {
+  min-width: 232px;
+  max-height: calc(100dvh - 120px);
+  overflow-y: auto;
+}
+
+.fl-menu-heading {
+  padding: 8px 10px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.fl-menu .fl-menu-done {
+  justify-content: center;
+  font-weight: 600;
+}
+
+.fl-menu-rule {
+  height: 1px;
+  margin: 4px 6px;
+  background: var(--line);
+}
+
+.fl-results {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+
+.fl-filter-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* The chips share their row with the light/dark and More buttons. */
+.fl-filter-row .fl-icon-button {
+  margin: -7px 0;
+}
+
+.fl-filter-row .fl-icon-button.fl-narrow {
+  margin-right: -6px;
+}
+
+.fl-chip {
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius);
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+}
+
+.fl-chip[aria-pressed="true"] {
+  border-color: var(--text);
+  background: var(--text);
+  color: var(--background);
+  font-weight: 600;
+}
+
+.fl-library-status-filters .fl-chip[aria-pressed="false"] {
+  border-color: transparent;
+}
+
+.fl-menu-anchor {
+  position: relative;
+}
+
+.fl-menu {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 4px);
+  z-index: 20;
+  min-width: 220px;
+  padding: 4px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--elev-3);
+  display: flex;
+  flex-direction: column;
+}
+
+.fl-menu button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--touch);
+  padding: 0 10px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  text-align: left;
+  font-size: 14px;
+}
+
+.fl-menu button:hover {
+  background: color-mix(in srgb, var(--text) 7%, transparent);
+}
+
+.fl-check {
+  display: inline-block;
+  width: 16px;
+  color: var(--accent);
+  font-weight: 700;
+}
+
+/* ---- Library body ------------------------------------------------------ */
+
+.fl-scroll {
+  flex-grow: 1;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* Discover uses the library shell, search field and cloth covers. */
+.fl-library-discover,
+.fl-discover-nav {
+  min-height: var(--touch);
+  white-space: nowrap;
+}
+
+.fl-discover-search,
+.fl-discover-actions,
+.fl-discover-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.fl-discover-section-head {
+  justify-content: space-between;
+}
+
+.fl-discover-section-head .fl-text-button {
+  min-height: var(--touch);
+  white-space: nowrap;
+}
+
+.fl-discover-search-kind {
+  position: relative;
+  flex: none;
+  width: 104px;
+}
+
+.fl-discover-search[data-kind="prompt"] .fl-discover-search-kind {
+  width: 168px;
+}
+
+.fl-discover-search-kind select {
+  appearance: none;
+  width: 100%;
+  height: 36px;
+  padding: 0 28px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+}
+
+.fl-discover-search-kind svg {
+  position: absolute;
+  inset-inline-end: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--muted);
+  pointer-events: none;
+}
+
+@media (width < 420px) {
+  .fl-discover-search[data-kind="prompt"] {
+    flex-wrap: wrap;
+  }
+
+  .fl-discover-search[data-kind="prompt"] .fl-search {
+    flex-basis: 100%;
+  }
+}
+
+.fl-discover-search .fl-search input {
+  padding-right: 8px;
+}
+
+.fl-discover-search .fl-primary:disabled,
+.fl-discover-actions .fl-primary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.fl-discover {
+  min-height: 0;
+}
+
+.fl-discover-body {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+
+.fl-discover-body > main {
+  min-width: 0;
+}
+
+.fl-discover-sidebar {
+  display: none;
+}
+
+.fl-explore-sidebar {
+  display: none;
+}
+
+.fl-explore-toolbar,
+.fl-explore-chips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.fl-explore-toolbar .fl-chip,
+.fl-explore-chips .fl-chip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: var(--touch);
+  max-width: 100%;
+  height: auto;
+  overflow-wrap: anywhere;
+}
+
+.fl-explore-form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.fl-explore-fields {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-bottom: 8px;
+}
+
+.fl-explore-fields p {
+  margin: 0;
+}
+
+.fl-upload-outcomes {
+  margin: 0;
+  padding-left: 1.25em;
+  overflow-wrap: anywhere;
+}
+
+.fl-explore-field {
+  display: grid;
+  gap: 4px;
+}
+
+.fl-explore-range,
+.fl-explore-topic {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.fl-explore-topic {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+}
+
+.fl-explore-topic .fl-chip {
+  min-height: var(--touch);
+}
+
+.fl-explore-footer {
+  display: flex;
+  flex: 0 0 auto;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding-top: 8px;
+}
+
+.fl-explore-footer .fl-text-button {
+  min-height: var(--touch);
+}
+
+.fl-discover-genres {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.fl-discover-genres .fl-chip,
+.fl-connection-settings .fl-chip {
+  min-height: var(--touch);
+}
+
+.fl-discover-source {
+  margin: 0;
+}
+
+.fl-connection-settings,
+.fl-connection-form {
+  display: grid;
+  gap: 12px;
+  justify-items: start;
+  max-width: 560px;
+}
+
+.fl-connection-settings p {
+  margin: 0;
+}
+
+.fl-connection-settings a,
+.fl-discover-source a {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.fl-connection-form,
+.fl-connection-form .fl-organize-fields {
+  width: 100%;
+}
+
+.fl-book-search-form .fl-organize-fields {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+}
+
+@media (min-width: 1024px) {
+  .fl-discover-sidebar {
+    display: flex;
+    flex: 0 0 176px;
+    flex-direction: column;
+    gap: 4px;
+    padding: 16px 12px;
+    border-right: 1px solid var(--line);
+    overflow-y: auto;
+  }
+
+  .fl-discover-sidebar button {
+    min-height: var(--touch);
+    padding-inline: 10px;
+    font-size: 14px;
+  }
+
+  .fl-discover-sidebar [aria-current] {
+    background: var(--field);
+    font-weight: 650;
+  }
+
+  .fl-discover-compact {
+    display: none;
+  }
+
+  .fl-explore-sidebar {
+    display: flex;
+    flex: 0 0 clamp(224px, 23vw, 270px);
+    flex-direction: column;
+    gap: 8px;
+    min-height: 0;
+    padding: 16px 12px;
+    border-right: 1px solid var(--line);
+  }
+
+  .fl-explore-sidebar h2 {
+    margin: 0;
+    font-size: 16px;
+    font-weight: 650;
+  }
+
+  .fl-explore-toolbar:not(:has(.fl-explore-chips)),
+  .fl-explore-toolbar .fl-explore-launch {
+    display: none;
+  }
+}
+
+.fl-discover h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+
+.fl-discover .fl-back {
+  align-self: flex-start;
+}
+
+.fl-discover-grid,
+.fl-discover-list,
+.fl-discover-matches {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.fl-discover-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(130px, 100%), 1fr));
+  gap: 16px 12px;
+}
+
+.fl-discover-tile {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.fl-discover-tile .fl-cover {
+  width: 100%;
+}
+
+.fl-discover-art-cover:has(> .fl-cover-art[data-loaded]) {
+  --catalog-cover-background: transparent;
+  box-shadow: none;
+}
+
+.fl-discover-art-cover:has(> .fl-cover-art[data-loaded])::before {
+  content: none;
+}
+
+.fl-discover-art-cover:has(> .fl-cover-art[data-loaded]) > :not(.fl-cover-art) {
+  visibility: hidden;
+}
+
+.fl-discover-owned-badge {
+  position: absolute;
+  inset-inline-end: 5px;
+  inset-block-end: 5px;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--text);
+  color: var(--background);
+  box-shadow: var(--elev-1);
+}
+
+.fl-discover-art-cover .fl-cover-art:has(> .fl-discover-owned-badge) {
+  container-type: size;
+}
+
+.fl-discover-art-cover .fl-cover-art .fl-discover-owned-badge {
+  /* Align to the contained image even when it is narrower than the cover slot. */
+  inset-inline-end: calc(5px + max(0px, (100cqw - 100cqh * var(--catalog-art-ratio)) / 2));
+  inset-block-end: calc(5px + max(0px, (100cqh - 100cqw / var(--catalog-art-ratio)) / 2));
+}
+
+.fl-discover-tile-text {
+  display: contents;
+}
+
+.fl-discover-title {
+  font-weight: 600;
+}
+
+.fl-discover-row {
+  width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.fl-discover-matches li + li {
+  border-top: 1px solid var(--line);
+}
+
+.fl-discover-collection-name,
+.fl-discover-collection-detail {
+  overflow-wrap: anywhere;
+}
+
+.fl-discover-collection-detail {
+  display: grid;
+  gap: 4px;
+  max-width: 640px;
+}
+
+.fl-discover-collection-detail p {
+  margin: 0;
+}
+
+.fl-discover-featured-space {
+  min-height: calc(4 * var(--touch));
+}
+
+@media (width < 700px) {
+  .fl-discover-featured-preview li:nth-child(n + 3) {
+    display: none;
+  }
+
+  .fl-discover-featured-space {
+    min-height: calc(2 * var(--touch));
+  }
+}
+
+.fl-discover-more {
+  align-self: center;
+}
+
+.fl-discover-detail {
+  display: grid;
+  gap: 16px;
+  max-width: 640px;
+}
+
+.fl-discover-book-head {
+  display: grid;
+  grid-template-columns: minmax(88px, 125px) minmax(0, 1fr);
+  gap: 14px;
+}
+
+.fl-discover-detail p {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+
+.fl-discover-detail dl {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 4px 8px;
+  color: var(--muted);
+  font-size: 13px;
+  margin: 12px 0 0;
+}
+
+.fl-discover-detail dd {
+  margin: 0;
+}
+
+.fl-discover-actions {
+  flex-wrap: wrap;
+}
+
+.fl-discover-actions .fl-chip {
+  min-height: var(--touch);
+}
+
+.fl-discover-description {
+  line-height: 1.55;
+}
+
+.fl-continue {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  padding: 12px;
+  display: flex;
+  gap: 14px;
+  align-items: stretch;
+  box-shadow: var(--elev-1), var(--raise-highlight);
+}
+
+.fl-mini-cover {
+  width: 58px;
+  height: 84px;
+  flex-shrink: 0;
+  border-radius: 2px;
+  position: relative;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-family: var(--font-prose);
+  font-size: 22px;
+  color: var(--cloth-ink);
+}
+
+.fl-mini-cover::before,
+.fl-cover::before,
+.fl-list-cover::before {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 4px;
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.fl-continue-text {
+  flex-grow: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fl-eyebrow {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.fl-continue-title {
+  font-family: var(--font-prose);
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.fl-continue .fl-progress {
+  margin-top: auto;
+}
+
+.fl-continue .fl-primary {
+  align-self: center;
+}
+
+.fl-progress {
+  height: 3px;
+  background: var(--line);
+  border-radius: 2px;
+  overflow: hidden;
+}
+
+.fl-progress > div {
+  height: 3px;
+  background: var(--accent);
+  border-radius: 2px;
+}
+
+.fl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(104px, 1fr));
+  gap: 14px;
+}
+
+@media (min-width: 700px) {
+  .fl-grid {
+    grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  }
+}
+
+/* Desktop and landscape tablet: a little larger covers, more of them per row. */
+@media (min-width: 1100px) {
+  .fl-grid {
+    grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+    gap: 18px;
+  }
+
+  .fl-grid .fl-cover {
+    height: 184px;
+  }
+}
+
+.fl-grid-book {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  border-radius: var(--radius);
+}
+
+.fl-grid-book-suggestions {
+  position: relative;
+  display: grid;
+  min-width: 0;
+}
+
+.fl-grid-book-suggestions .fl-book-suggest {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+}
+
+.fl-grid-book-suggestions .fl-grid-meta {
+  min-height: var(--touch);
+  padding-right: calc(var(--touch) + 4px);
+}
+
+.fl-cover {
+  position: relative;
+  height: 158px;
+  border-radius: 2px;
+  color: var(--cloth-ink);
+  padding: 10px 8px 10px 14px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: var(--elev-1);
+}
+
+.fl-cover::before {
+  width: 5px;
+}
+
+.fl-cover-series {
+  font-size: 8.5px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  opacity: 0.8;
+  padding-right: 34px;
+}
+
+.fl-cover-title {
+  margin-top: 14px;
+  font-family: var(--font-prose);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+}
+
+.fl-cover-rule {
+  width: 22px;
+  height: 1px;
+  margin-top: 8px;
+  background: rgba(241, 235, 224, 0.55);
+}
+
+.fl-cover-number {
+  margin-top: auto;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  opacity: 0.8;
+}
+
+/* A story with several books: its cover sits on a small stack of the
+   others' cloths, so "there is more inside" reads without words. */
+.fl-cover.fl-stacked {
+  height: 150px;
+  margin: 8px 8px 0 0;
+  box-shadow:
+    4px -4px 0 -1px var(--stack-1),
+    8px -8px 0 -2px var(--stack-2),
+    var(--elev-1);
+}
+
+.fl-badge {
+  background: var(--badge);
+  color: var(--on-badge);
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 2px;
+  white-space: nowrap;
+}
+
+.fl-badge-cover {
+  position: absolute;
+  top: 8px;
+  right: 6px;
+}
+
+.fl-grid-meta {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.fl-grid-meta span {
+  flex-grow: 1;
+}
+
+.fl-list {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--line);
+}
+
+.fl-list-book {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 0;
+  min-height: 64px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  text-align: left;
+}
+
+.fl-list-book-suggestions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-bottom: 1px solid var(--line);
+}
+
+.fl-list-book-suggestions .fl-list-book {
+  flex: 1;
+  min-width: 0;
+  border-bottom: 0;
+}
+
+.fl-list-cover {
+  position: relative;
+  width: 42px;
+  height: 60px;
+  flex-shrink: 0;
+  border-radius: 2px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--cloth-ink);
+  font-family: var(--font-prose);
+  font-size: 17px;
+}
+
+.fl-list-cover::before {
+  width: 3px;
+}
+
+.fl-cover-art {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.fl-cover-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.fl-list-cover.fl-stacked {
+  width: 36px;
+  height: 54px;
+  margin: 6px 6px 0 0;
+  overflow: visible;
+  box-shadow:
+    3px -3px 0 -1px var(--stack-1),
+    6px -6px 0 -2px var(--stack-2);
+}
+
+.fl-list-chevron {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.fl-list-text {
+  flex-grow: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fl-list-text .fl-progress {
+  max-width: 180px;
+}
+
+.fl-list-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.fl-list-side {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.fl-uploads {
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-panel);
+  padding: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  line-height: 1.5;
+}
+
+.fl-uploads-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.fl-status {
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  padding: 10px 16px max(0px, 10px + env(safe-area-inset-bottom) - var(--fl-vp-gap, 0px));
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.fl-status a {
+  color: var(--accent);
+}
+
+/* ---- Reader ------------------------------------------------------------ */
+
+.fl-reader {
+  --read-size: 18px;
+  --read-leading: 1.62;
+  --read-margin: 28px;
+  position: fixed;
+  inset: 0;
+  background: var(--read-bg);
+  color: var(--read-text);
+  display: flex;
+  flex-direction: column;
+}
+
+.fl-reader-progress {
+  position: absolute;
+  left: 0;
+  top: env(safe-area-inset-top);
+  height: 2px;
+  background: var(--accent);
+  z-index: 5;
+  transition: width 0.3s ease;
+}
+
+.fl-reader-top {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 0;
+  z-index: 10;
+  padding: calc(6px + env(safe-area-inset-top)) 6px 6px 4px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  background: var(--panel);
+  color: var(--text);
+  border-bottom: 1px solid var(--line);
+  box-shadow: var(--elev-1);
+}
+
+.fl-reader-top-text {
+  flex-grow: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fl-reader-top-title {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.fl-reader-scroll {
+  flex-grow: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  outline: none;
+  position: relative;
+}
+
+.fl-prose {
+  max-width: 36em;
+  margin: 0 auto;
+  padding: calc(40px + env(safe-area-inset-top)) var(--read-margin) 140px;
+  font-family: var(--font-prose);
+  font-size: var(--read-size);
+  line-height: var(--read-leading);
+  text-align: var(--read-align, justify);
+  hyphens: auto;
+  -webkit-hyphens: auto;
+  overflow-wrap: break-word;
+}
+
+.fl-prose p {
+  margin: 0;
+  text-indent: 1.3em;
+}
+
+.fl-prose p.fl-first {
+  text-indent: 0;
+}
+
+.fl-chapter + .fl-chapter .fl-chapter-head {
+  margin-top: 56px;
+}
+
+/* Book files (phase 5): the book's own headings, block quotes and verse lines.
+   Each is still a paragraph element, so places and pages work unchanged. */
+.fl-file-chapter-top {
+  height: 8px;
+}
+
+.fl-chapter + .fl-chapter .fl-file-chapter-top {
+  height: 56px;
+}
+
+.fl-prose p.fl-h1,
+.fl-prose p.fl-h2,
+.fl-prose p.fl-h3 {
+  margin: 1.4em 0 0.9em;
+  text-align: center;
+  text-indent: 0;
+  hyphens: manual;
+  -webkit-hyphens: manual;
+  font-weight: 600;
+  line-height: 1.3;
+  break-after: avoid;
+}
+
+.fl-prose p.fl-h1 {
+  font-size: 1.45em;
+}
+
+.fl-prose p.fl-h2 {
+  font-size: 1.25em;
+}
+
+.fl-prose p.fl-h3 {
+  font-size: 1.08em;
+}
+
+.fl-prose p.fl-quote {
+  margin: 0.5em 1.5em;
+  text-indent: 0;
+}
+
+.fl-prose p.fl-line {
+  text-indent: 0;
+  text-align: left;
+}
+
+.fl-chapter-head {
+  margin-bottom: 36px;
+  text-align: center;
+}
+
+.fl-chapter-rule {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+}
+
+.fl-chapter-rule > span:not(.fl-chapter-label) {
+  height: 1px;
+  width: 60px;
+  background: color-mix(in srgb, var(--read-text) 22%, transparent);
+}
+
+.fl-chapter-label {
+  font-family: var(--font-ui);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  color: color-mix(in srgb, var(--read-text) 70%, transparent);
+}
+
+.fl-chapter-name {
+  margin: 12px 0 0;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-align: center;
+}
+
+.fl-scene-break {
+  text-align: center;
+  margin: 1em 0;
+  letter-spacing: 0.4em;
+  color: color-mix(in srgb, var(--read-text) 60%, transparent);
+}
+
+.fl-reader-note {
+  font-family: var(--font-ui);
+  font-size: 15px;
+  text-align: left;
+  color: color-mix(in srgb, var(--read-text) 80%, transparent);
+}
+
+.fl-book-end {
+  margin: 64px 0 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  font-family: var(--font-ui);
+  text-align: center;
+}
+
+/* One footer for both modes: Library, the mode switch and the place. A tap on
+   it (or in the middle of the page) opens the position panel above it.
+   Bottom spacing, here and in the other bottom bars: the designed space above
+   the bottom of the screen, less any strip an iPhone Home Screen app loses
+   below the page (--fl-vp-gap, set by src/lib/home-screen-gap.ts; 0 elsewhere),
+   so that strip and the home-bar inset are not counted twice. */
+.fl-reader-bottom {
+  position: relative;
+  z-index: 10;
+  flex-shrink: 0;
+  padding: 10px 16px max(0px, 14px + env(safe-area-inset-bottom) - var(--fl-vp-gap, 0px));
+  background: var(--read-bg);
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  border-top: 1px solid color-mix(in srgb, var(--read-text) 14%, transparent);
+  font-size: 12px;
+  color: color-mix(in srgb, var(--read-text) 70%, transparent);
+}
+
+.fl-reader-bottom-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* One page or two (wide landscape screens, page mode). */
+.fl-spread-toggle {
+  display: inline-flex;
+  border: 1px solid color-mix(in srgb, var(--read-text) 18%, transparent);
+  border-radius: var(--radius);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.fl-spread-toggle button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  padding: 0 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+}
+
+.fl-spread-toggle button + button {
+  border-left: 1px solid color-mix(in srgb, var(--read-text) 18%, transparent);
+}
+
+.fl-spread-toggle button[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--read-text) 12%, transparent);
+  color: var(--read-text);
+  font-weight: 600;
+}
+
+.fl-reader-bottom-place {
+  flex-shrink: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding: 0 0 0 6px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* On a wide screen the panel's contents stay a comfortable width in the middle. */
+.fl-position-panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 100%;
+  padding: 14px max(18px, calc((100% - 760px) / 2)) 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--panel);
+  color: var(--text);
+  border-top: 1px solid var(--line);
+  box-shadow: var(--elev-1);
+}
+
+.fl-position-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 16px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* The slider takes the whole gesture: no scrolling, swiping or text selection. */
+.fl-slider {
+  position: relative;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  touch-action: none;
+  cursor: pointer;
+  outline: none;
+}
+
+.fl-slider-track {
+  position: relative;
+  width: 100%;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--line);
+}
+
+.fl-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.fl-slider-thumb {
+  position: absolute;
+  top: 50%;
+  width: 20px;
+  height: 20px;
+  margin: -10px 0 0 -10px;
+  border-radius: 50%;
+  background: var(--raised);
+  border: 2px solid var(--accent);
+  box-sizing: border-box;
+  pointer-events: none;
+  transition: transform 0.12s ease;
+}
+
+.fl-slider-dragging .fl-slider-thumb {
+  transform: scale(1.2);
+}
+
+.fl-slider:focus-visible .fl-slider-thumb {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.fl-slider-pop {
+  position: absolute;
+  bottom: calc(100% + 6px);
+  transform: translateX(-50%);
+  max-width: min(260px, 80vw);
+  padding: 8px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  background: var(--raised);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--elev-2);
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.fl-slider-pop strong {
+  color: var(--text);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.fl-slider-pop-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text);
+}
+
+/* ---- Reader controls (both modes) -------------------------------------- */
+
+.fl-aa {
+  font-family: var(--font-prose);
+  font-size: 18px;
+  color: inherit;
+}
+
+/* ---- Page mode --------------------------------------------------------- */
+
+.fl-pages {
+  position: relative;
+  flex-grow: 1;
+  overflow: hidden;
+  /* Every gesture here comes to the reader: swipes turn pages, nothing zooms. */
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.fl-page-frame {
+  position: absolute;
+  top: calc(52px + env(safe-area-inset-top));
+  /* The footer sits below the pages, in the reader's flow. */
+  bottom: 14px;
+  left: 0;
+  right: 0;
+  margin: 0 auto;
+  max-width: calc(var(--read-size) * 36 + 2 * var(--read-margin));
+  overflow: hidden;
+  outline: none;
+}
+
+/* Two pages side by side, each as wide as one page would be. */
+.fl-pages[data-columns="2"] .fl-page-frame {
+  max-width: calc(2 * (var(--read-size) * 36 + 2 * var(--read-margin)));
+}
+
+/* A faint fold between the two pages, like the middle of an open book. */
+.fl-pages[data-columns="2"] .fl-page-frame::after {
+  content: "";
+  position: absolute;
+  top: 4%;
+  bottom: 4%;
+  left: 50%;
+  width: 1px;
+  background: color-mix(in srgb, var(--read-text) 10%, transparent);
+  pointer-events: none;
+}
+
+.fl-prose.fl-page-track {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  margin: 0;
+  padding: 0;
+  will-change: transform;
+}
+
+.fl-page-pending {
+  visibility: hidden;
+}
+
+.fl-page-strip {
+  position: absolute;
+  top: 0;
+  width: var(--page-w);
+  height: var(--page-h);
+  column-width: var(--page-w);
+  column-gap: var(--page-gap);
+  column-fill: auto;
+}
+
+.fl-page-strip p {
+  orphans: 2;
+  widows: 2;
+}
+
+/* A break that puts the reader's line at the top of a page (page-view.tsx). */
+.fl-page-strip .fl-break-before {
+  break-before: column;
+  -webkit-column-break-before: always;
+}
+
+.fl-page-strip .fl-break-mark {
+  display: block;
+  break-before: column;
+  -webkit-column-break-before: always;
+}
+
+.fl-page-strip p.fl-break-noindent {
+  text-indent: 0;
+}
+
+.fl-break-indent {
+  display: inline-block;
+  width: 1.3em;
+}
+
+.fl-page-strip.fl-chapter .fl-chapter-head {
+  margin: 0;
+  padding: min(64px, 8vh) 0 min(34px, 4vh);
+  break-inside: avoid;
+}
+
+.fl-page-strip .fl-chapter-rule > span:not(.fl-chapter-label) {
+  display: none;
+}
+
+.fl-page-strip .fl-chapter-head::after {
+  content: "";
+  display: block;
+  width: 36px;
+  height: 1px;
+  margin: 18px auto 0;
+  background: color-mix(in srgb, var(--read-text) 26%, transparent);
+}
+
+.fl-page-strip .fl-chapter-name {
+  font-size: 27px;
+}
+
+.fl-page-end {
+  column-width: auto;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.fl-page-end .fl-book-end {
+  margin: 0;
+}
+
+.fl-page-zones {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+}
+
+.fl-page-zones button {
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  -webkit-tap-highlight-color: transparent;
+  cursor: default;
+}
+
+.fl-page-zones button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -4px;
+}
+
+.fl-zone-prev {
+  width: 30%;
+}
+
+.fl-zone-middle {
+  width: 30%;
+}
+
+.fl-zone-next {
+  width: 40%;
+}
+
+/* On the end-of-book page its own buttons must be reachable. */
+.fl-page-zones-end {
+  pointer-events: none;
+}
+
+
+/* ---- Sheets (display, contents and bookmarks) --------------------------- */
+
+.fl-sheet-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 30;
+}
+
+.fl-sheet-dim {
+  background: rgba(20, 18, 16, 0.45);
+}
+
+.fl-sheet {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 31;
+  max-width: 640px;
+  max-height: min(78dvh, 640px);
+  margin: 0 auto;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 8px 16px max(0px, 22px + env(safe-area-inset-bottom) - var(--fl-vp-gap, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--panel);
+  color: var(--text);
+  border-top: 1px solid var(--line);
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
+  box-shadow: 0 -6px 20px rgba(0, 0, 0, 0.35);
+  font-family: var(--font-ui);
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.fl-sheet-grip {
+  flex-shrink: 0;
+  width: 36px;
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  align-self: center;
+}
+
+.fl-sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.fl-sheet-head h2 {
+  margin: 0;
+  flex-grow: 1;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.fl-sheet-done {
+  min-height: 40px;
+  padding: 0 4px;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+/* Find books reuses the reader sheet over the scrolling library. */
+.fl-find-sheet,
+.fl-find-backdrop {
+  position: fixed;
+}
+
+.fl-find-sheet {
+  overflow-x: hidden;
+}
+
+.fl-explore-sheet > .fl-sheet-head {
+  flex-shrink: 0;
+}
+
+@media (pointer: coarse) {
+  /* Keep the form above the keyboard even before the browser reports its size. */
+  .fl-find-sheet {
+    --fl-find-safe-area-top: env(safe-area-inset-top);
+    top: calc(var(--fl-sheet-visible-top, 0px) + var(--fl-find-safe-area-top) + 8px);
+    right: max(8px, env(safe-area-inset-right));
+    bottom: auto;
+    left: max(8px, env(safe-area-inset-left));
+    max-height: min(640px, calc(var(--fl-sheet-visible-height, 100dvh) - var(--fl-find-safe-area-top) - 8px - max(8px, env(safe-area-inset-bottom))));
+    padding: 8px 16px 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-sheet);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  }
+
+  .fl-find-sheet > .fl-sheet-head {
+    flex-shrink: 0;
+  }
+
+  .fl-find-sheet > .fl-sheet-grip {
+    display: none;
+  }
+
+  .fl-find-sheet:has(.fl-find-form input:focus) > :is(.fl-suggestions-back, p, .fl-find-results, .fl-find-actions) {
+    display: none;
+  }
+}
+
+.fl-find-form,
+.fl-find-actions {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 8px;
+}
+
+.fl-find-form .fl-search {
+  flex: 1;
+}
+
+.fl-find-destination {
+  align-items: flex-start;
+  flex-direction: column;
+}
+
+.fl-find-form input {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+.fl-find-sheet .fl-primary:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.fl-find-results {
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.fl-find-results li + li {
+  border-top: 1px solid var(--line);
+}
+
+.fl-find-results .fl-find-release {
+  min-height: var(--touch);
+  margin: 0;
+  padding: 8px 0;
+  cursor: pointer;
+}
+
+.fl-find-release-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fl-find-sheet p {
+  margin: 0;
+}
+
+.fl-find-error {
+  color: var(--text);
+  font-size: 13px;
+}
+
+.fl-suggestions-back {
+  align-self: flex-start;
+}
+
+.fl-suggestion-group + .fl-suggestion-group {
+  margin-top: 12px;
+}
+
+.fl-suggestion-group ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fl-suggestion-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: var(--touch);
+  width: 100%;
+  padding: 8px 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.fl-suggestion-row svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+
+.fl-segments {
+  display: grid;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
+}
+
+.fl-segments button {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fl-segments button + button {
+  border-left: 1px solid var(--line);
+}
+
+.fl-segments button[aria-pressed="true"] {
+  background: var(--text);
+  color: var(--panel);
+}
+
+.fl-sheet-label {
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.fl-switch-row {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: var(--touch);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fl-switch {
+  position: relative;
+  flex-shrink: 0;
+  width: 40px;
+  height: 22px;
+  border-radius: 11px;
+  background: var(--line);
+}
+
+.fl-switch::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #f8f6f2;
+  transition: left 0.15s ease;
+}
+
+.fl-switch-row[aria-checked="true"] .fl-switch {
+  background: var(--accent);
+}
+
+.fl-switch-row[aria-checked="true"] .fl-switch::after {
+  left: 21px;
+}
+
+.fl-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* ---- Display menu (drops down under "Aa") ------------------------------ */
+
+.fl-drop {
+  position: absolute;
+  top: calc(env(safe-area-inset-top) + 58px);
+  right: 8px;
+  z-index: 31;
+  width: min(300px, calc(100vw - 16px));
+  max-height: calc(100dvh - env(safe-area-inset-top) - 74px);
+  box-sizing: border-box;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 6px 14px 10px;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sheet);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.fl-drop-row {
+  min-height: var(--touch);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.fl-drop-row + .fl-drop-row,
+.fl-drop-more,
+.fl-drop-field {
+  border-top: 1px solid var(--line);
+}
+
+.fl-drop .fl-segments button {
+  min-height: 32px;
+  min-width: 40px;
+  padding: 0 10px;
+}
+
+.fl-stepper {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fl-stepper button {
+  width: 40px;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--raised);
+  color: var(--text);
+  font-family: "Literata", Georgia, serif;
+  line-height: 1;
+}
+
+.fl-stepper button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.fl-stepper output {
+  width: 28px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.fl-size-small {
+  font-size: 13px;
+}
+
+.fl-size-large {
+  font-size: 20px;
+}
+
+.fl-theme-dots {
+  display: flex;
+  gap: 2px;
+}
+
+.fl-theme-dots button {
+  width: 36px;
+  height: var(--touch);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fl-theme-dot {
+  width: 28px;
+  height: 28px;
+  box-sizing: border-box;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: var(--read-bg);
+  color: var(--read-text);
+  font-family: "Literata", Georgia, serif;
+  font-size: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.fl-theme-dots button[aria-pressed="true"] .fl-theme-dot {
+  box-shadow: 0 0 0 2px var(--panel), 0 0 0 4px var(--accent);
+}
+
+.fl-drop-more {
+  min-height: var(--touch);
+  padding: 0;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: 13px;
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.fl-drop-more svg {
+  transition: transform 0.15s ease;
+}
+
+.fl-drop-more[aria-expanded="true"] svg {
+  transform: rotate(180deg);
+}
+
+.fl-drop-field {
+  padding: 8px 0 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.fl-drop-field + .fl-drop-row {
+  border-top: 1px solid var(--line);
+}
+
+.fl-drop-row-text {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.fl-font-chips {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.fl-font-chips button {
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: transparent;
+  color: var(--text);
+  font-size: 17px;
+  line-height: 1;
+}
+
+.fl-font-chips button[aria-pressed="true"] {
+  border: 2px solid var(--accent);
+  background: var(--raised);
+}
+
+/* ---- Bookmarks ----------------------------------------------------------- */
+
+.fl-ribbon {
+  position: absolute;
+  top: env(safe-area-inset-top);
+  right: 26px;
+  z-index: 6;
+  fill: var(--accent);
+  pointer-events: none;
+}
+
+.fl-bookmark-button[aria-pressed="true"] {
+  color: var(--accent);
+}
+
+.fl-bookmark-button:disabled {
+  opacity: 0.4;
+}
+
+/* ---- Contents and bookmarks sheet --------------------------------------- */
+
+.fl-navigate-sheet {
+  height: min(88dvh, 760px);
+  max-height: none;
+  overflow: hidden;
+  padding-bottom: 0;
+  gap: 8px;
+}
+
+.fl-navigate-title {
+  flex-grow: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.fl-navigate-title > span:first-child {
+  font-family: "Literata", Georgia, serif;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.fl-tabs {
+  display: flex;
+  gap: 22px;
+  margin: 0 -16px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+
+.fl-tabs button {
+  height: 42px;
+  padding: 0 2px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.fl-tabs button[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--accent);
+}
+
+.fl-navigate-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0 -16px;
+  padding: 4px 0 max(0px, 20px + env(safe-area-inset-bottom) - var(--fl-vp-gap, 0px));
+}
+
+.fl-contents-row {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.fl-contents-row[data-read] {
+  color: color-mix(in srgb, var(--text) 82%, transparent);
+}
+
+.fl-contents-row[aria-current="true"] {
+  background: var(--raised);
+}
+
+.fl-contents-row[aria-current="true"] .fl-contents-name {
+  font-weight: 650;
+}
+
+.fl-contents-row:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.fl-contents-number {
+  flex-shrink: 0;
+  width: 26px;
+  text-align: right;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.fl-contents-name {
+  flex-grow: 1;
+  min-width: 0;
+  font-size: 15px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fl-contents-state {
+  flex-shrink: 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.fl-contents-row[aria-current="true"] .fl-contents-state {
+  color: var(--accent);
+}
+
+.fl-next-in-series {
+  width: calc(100% - 32px);
+  margin: 16px 16px 0;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: transparent;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  text-align: left;
+}
+
+.fl-bookmark-list {
+  padding: 12px 16px max(0px, 20px + env(safe-area-inset-bottom) - var(--fl-vp-gap, 0px));
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.fl-bookmark-card {
+  display: flex;
+  gap: 6px;
+  padding: 6px 4px 6px 14px;
+  background: var(--raised);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+}
+
+.fl-bookmark-open {
+  flex-grow: 1;
+  min-width: 0;
+  padding: 6px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+}
+
+.fl-bookmark-where {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.fl-bookmark-quote {
+  font-family: "Literata", Georgia, serif;
+  font-style: italic;
+  font-size: 14px;
+  line-height: 1.45;
+  color: color-mix(in srgb, var(--text) 86%, transparent);
+}
+
+.fl-bookmark-card .fl-icon-button {
+  color: var(--muted);
+}
+
+.fl-bookmark-note {
+  margin: 6px 2px 0;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* ---- Prompt card (another device's place; confirmations) ----------------- */
+
+.fl-prompt-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(20, 18, 16, 0.4);
+}
+
+.fl-prompt {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: max(8px, 28px + env(safe-area-inset-bottom) - var(--fl-vp-gap, 0px));
+  z-index: 41;
+  max-width: 460px;
+  margin: 0 auto;
+  padding: 18px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sheet);
+  box-shadow: var(--elev-3);
+  font-family: var(--font-ui);
+  /* It takes focus only as a fallback (tabindex -1); its buttons show focus. */
+  outline: none;
+}
+
+.fl-prompt-body {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+}
+
+.fl-prompt-body > svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.fl-prompt-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.fl-prompt-text h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+}
+
+.fl-prompt-text p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.fl-prompt-actions {
+  display: flex;
+  gap: 10px;
+}
+
+.fl-prompt-actions button {
+  flex: 1 1 0;
+  min-height: var(--touch);
+  border-radius: var(--radius);
+  font-size: 15px;
+}
+
+.fl-prompt-primary {
+  border: 0;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+.fl-prompt-secondary {
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+}
+
+.fl-series-remove {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* Book files (phase 5): notes and per-book actions. */
+.fl-navigate-note {
+  display: block;
+  margin-top: 2px;
+}
+
+.fl-remove-book {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  margin: 12px auto 4px;
+  color: var(--muted);
+}
+
+.fl-status-action {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  margin-left: 4px;
+  text-decoration: underline;
+  color: var(--accent);
+}
+
+/* Library management: Edit mode, removed books, deleted book files. */
+.fl-editing {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+  padding: 6px 6px 6px 12px;
+}
+
+.fl-group-back {
+  min-width: 0;
+}
+
+.fl-group-back span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fl-group-back svg {
+  flex-shrink: 0;
+}
+
+.fl-group-options {
+  margin-bottom: 12px;
+}
+
+.fl-group-books:not(:first-child) {
+  margin-top: 12px;
+}
+
+.fl-organize.fl-navigate-sheet {
+  position: fixed;
+}
+
+.fl-organize-actions {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.fl-organize-footer {
+  flex-shrink: 0;
+  border-top: 1px solid var(--line);
+  padding: 8px 0 max(8px, 12px + env(safe-area-inset-bottom) - var(--fl-vp-gap, 0px));
+}
+
+.fl-organize-form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.fl-organize-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));
+  gap: 8px;
+}
+
+.fl-organize-fields label,
+.fl-explore-fields label:not(.fl-prompt-check) {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.fl-organize-fields input,
+.fl-explore-fields input:not([type="checkbox"], [type="radio"]),
+.fl-explore-fields select,
+.fl-organize-position {
+  min-width: 0;
+  height: 36px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  background: var(--field);
+  box-shadow: var(--well-shadow);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+}
+
+.fl-organize-position {
+  width: 76px;
+  flex: 0 0 76px;
+}
+
+.fl-organize-row {
+  padding-block: 6px;
+  border-bottom: 1px solid var(--line);
+}
+
+.fl-organize-book {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+
+.fl-organize-choice {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.fl-organize-row input[type="checkbox"] {
+  flex: 0 0 16px;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.fl-contents-row.fl-organize-child,
+.fl-organize-inset {
+  padding-inline: 16px;
+}
+
+.fl-organize-child {
+  margin-inline-start: 16px;
+}
+
+.fl-contents-row.fl-organize-child {
+  width: calc(100% - 16px);
+}
+
+.fl-organize button:disabled {
+  opacity: .55;
+  cursor: default;
+}
+
+.fl-removed .fl-cover,
+.fl-removed .fl-list-cover,
+.fl-removed .fl-list-text,
+.fl-removed .fl-progress {
+  opacity: 0.45;
+}
+
+.fl-edit-mark {
+  background: var(--raised);
+  color: var(--text);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  font-weight: 650;
+  padding: 2px 7px;
+  border-radius: var(--radius);
+  white-space: nowrap;
+}
+
+.fl-cover .fl-edit-mark {
+  position: absolute;
+  bottom: 8px;
+  left: 6px;
+}
+
+.fl-edit-back {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.fl-prompt-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: var(--touch);
+  font-size: 14px;
+}
+
+.fl-prompt-check input {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.fl-prompt-text .fl-prompt-error {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.fl-deleted-file {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-top: 6px;
+}
+
+.fl-deleted-text {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.fl-deleted-text > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -1,0 +1,16 @@
+node_modules/
+.next/
+out/
+dist/
+coverage/
+.env
+.env.*
+*.sqlite3
+*.sqlite3-*
+data/
+*.tsbuildinfo
+next-env.d.ts
+test-results/
+playwright-report/
+*.key
+.npm/
