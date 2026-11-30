@@ -90,5 +90,5 @@ test("ids stay stable across syncs, so places and bookmarks keep pointing at the
 test("migrations are recorded and not re-applied", () => {
   const db = setup();
   const rows = db.prepare("SELECT name FROM schema_migrations").all() as Array<{ name: string }>;
-  assert.deepEqual(rows.map((row) => row.name), ["0001_initial.sql", "0002_book_files.sql", "0003_retry_failed_books.sql", "0004_accounts.sql", "0005_library_management.sql", "0006_edition_covers.sql", "0007_collections.sql", "0008_discover_saved.sql", "0009_local_accounts.sql", "0010_book_destinations.sql", "0011_managed_uploads.sql", "0012_book_downloads.sql", "0013_managed_linked_books.sql"]);
+  assert.deepEqual(rows.map((row) => row.name), ["0001_initial.sql", "0002_book_files.sql", "0003_retry_failed_books.sql", "0004_accounts.sql", "0005_library_management.sql", "0006_edition_covers.sql", "0007_collections.sql", "0008_discover_saved.sql", "0009_local_accounts.sql", "0010_book_destinations.sql", "0011_managed_uploads.sql", "0012_book_downloads.sql", "0013_managed_linked_books.sql", "0016_managed_book_withdrawal.sql"]);
 });

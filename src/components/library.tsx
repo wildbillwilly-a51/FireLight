@@ -15,6 +15,7 @@ import {
   beginSignOut,
   bookComplete,
   cancelSignOut,
+  changeBookWithdrawal,
   deletedFiles,
   downloadComplete,
   fetchCover,
@@ -343,6 +344,18 @@ export function Library({
     if (editing && admin) loadDeleted();
   }, [editing, admin, loadDeleted]);
   const [putting, setPutting] = useState<string | null>(null);
+  const [restoreError, setRestoreError] = useState<string | null>(null);
+  const restoreBook = async (id: string) => {
+    setPutting(id);
+    setRestoreError(null);
+    try {
+      await changeBookWithdrawal(id, false);
+    } catch (error) {
+      setRestoreError((error as Error).message);
+    } finally {
+      setPutting(null);
+    }
+  };
   const putBack = (file: DeletedFile) => {
     setPutting(file.id);
     restoreDeletedFile(file.id)
@@ -973,6 +986,23 @@ export function Library({
                     </div>
                     <button type="button" className="fl-text-button" disabled={putting !== null} onClick={() => putBack(file)}>
                       {putting === file.id ? "Putting back…" : "Put back"}
+                    </button>
+                  </div>
+                ))}
+              </section>
+            ) : null}
+            {editing && Boolean(view.manifest.restorable?.length) ? (
+              <section className="fl-uploads fl-deleted-files" aria-label="Withdrawn books">
+                <div className="fl-uploads-title">Withdrawn books</div>
+                {restoreError ? <div className="fl-muted-small" role="alert">{restoreError}</div> : null}
+                {view.manifest.restorable?.map((book) => (
+                  <div key={book.id} className="fl-deleted-file">
+                    <div className="fl-deleted-text">
+                      <span>{book.title}</span>
+                      {book.author ? <span className="fl-muted-small">{book.author}</span> : null}
+                    </div>
+                    <button type="button" className="fl-text-button" disabled={putting !== null} onClick={() => void restoreBook(book.id)}>
+                      {putting === book.id ? "Restoring…" : "Restore"}
                     </button>
                   </div>
                 ))}

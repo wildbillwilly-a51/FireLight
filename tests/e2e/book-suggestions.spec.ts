@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { makeEpub } from "../fixtures/epub-builder.ts";
 
 const BOOKS = "http://127.0.0.1:3400";
 const CONTROL = "http://127.0.0.1:3401";
@@ -135,6 +136,28 @@ test("book suggestions require a bound admin and an imported book", async ({ pag
   const failed = await getSuggestions("Hostile Pages");
   expect(failed.status()).toBe(424);
   expect((await failed.json()).code).toBe("hardcover_unavailable");
+
+  const writable = { ...headers, Origin: BOOKS };
+  const uploaded = makeEpub({ title: "The Lantern Keeper", chapters: [{
+    file: "chapter.xhtml", title: "Chapter one", body: "<p>A private edition of the catalog fixture.</p>",
+  }] });
+  const staged = await page.request.post("/api/books/add", {
+    headers: writable, data: { name: "Lantern Keeper.epub", destination: "private", bytes: uploaded.length },
+  });
+  expect(staged.status()).toBe(201);
+  const upload = await staged.json() as { id: string };
+  expect((await page.request.put(`/api/books/add?id=${upload.id}&offset=0`, {
+    headers: { ...writable, "Content-Type": "application/octet-stream" }, data: uploaded,
+  })).status()).toBe(200);
+  const added = await page.request.post("/api/books/add", { headers: writable, data: { id: upload.id } });
+  expect(added.ok()).toBe(true);
+  const { bookId } = await added.json() as { bookId: string };
+  const fromUpload = await page.request.get(`/api/books/${bookId}/suggestions`, { headers });
+  expect(fromUpload.ok()).toBe(true);
+  expect(await fromUpload.json()).toMatchObject({ next: { title: "The Lantern Sequel" } });
+  expect((await page.request.post(`/api/books/${bookId}/withdraw`, { headers: writable })).ok()).toBe(true);
+  expect((await page.request.get(`/api/books/${bookId}/suggestions`, { headers })).status()).toBe(404);
+
   await page.getByRole("button", { name: "More", exact: true }).click();
   await page.getByRole("menuitemcheckbox", { name: "Edit library" }).click();
   await expect(suggestionButton(page)).toHaveCount(0);

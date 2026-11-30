@@ -60,6 +60,8 @@ export type Manifest = {
   /** Each enabled source's status (phase 5; absent from an older cached manifest). */
   sources?: ManifestSource[];
   series: ManifestSeries[];
+  withdrawn?: string[];
+  restorable?: Array<{ id: string; title: string; author: string | null }>;
   collections?: NamedCollection[];
 };
 
@@ -503,17 +505,20 @@ async function fullSync(): Promise<void> {
  */
 async function removeWithdrawn(previous: Manifest | null, manifest: Manifest): Promise<void> {
   if (!manifest.sources) return;
-  const visible = new Set(manifest.sources.map((source) => source.kind));
+  const visible = new Set([...manifest.sources.map((source) => source.kind), ...manifest.series.map((series) => series.source)]);
   const visibleIds = new Set(manifest.sources.map((source) => source.id));
   const installed = (await kvGet<Record<string, InstalledBook>>("installed")) ?? {};
+  const before = (await kvGet<string[]>("downloads")) ?? [];
   // Book files: their installed copy records its source.
-  const withdrawn = Object.values(installed)
-    .filter((entry) => entry.series.sourceId ? !visibleIds.has(entry.series.sourceId) : !visible.has(entry.series.source))
-    .map((entry) => entry.book.id);
-  if (withdrawn.length) update({ installed: await uninstallBooks(withdrawn) });
+  const marked = new Set(manifest.withdrawn ?? []);
+  const withdrawn = new Set(before.filter(id => marked.has(id)));
+  for (const entry of Object.values(installed)) {
+    const sourceGone = entry.series.sourceId ? !visibleIds.has(entry.series.sourceId) : !visible.has(entry.series.source);
+    if (sourceGone || marked.has(entry.book.id)) withdrawn.add(entry.book.id);
+  }
+  if (withdrawn.size) update({ installed: await uninstallBooks([...withdrawn]), local: await chapterHashes() });
   // Whole-series downloads (sample library): the previous library says which source each came from.
   const goneSeries = (previous?.series ?? []).filter((series) => series.source && !visible.has(series.source) && unitOf(series) === "series");
-  const before = (await kvGet<string[]>("downloads")) ?? [];
   const dropped = new Set([...withdrawn, ...goneSeries.map((series) => series.id)]);
   const downloads = before.filter((id) => !dropped.has(id));
   if (goneSeries.length) {
@@ -724,6 +729,16 @@ export async function deleteBookFile(bookId: string): Promise<void> {
     throw new Error(body?.error ?? "The book's file could not be deleted.");
   }
   await removeDownload(bookId);
+  await syncNow();
+}
+
+export async function changeBookWithdrawal(bookId: string, withdraw: boolean): Promise<void> {
+  const response = await api(`/api/books/${bookId}/withdraw`, { method: withdraw ? "POST" : "DELETE" });
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(body?.error ?? "The book’s availability could not be changed.");
+  }
+  if (withdraw) await removeDownload(bookId);
   await syncNow();
 }
 

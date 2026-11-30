@@ -99,6 +99,8 @@ export type ManifestBook = {
   coverSha256?: string;
   /** Admins only: the book's file is in a writable folder and can be deleted. */
   deletable?: boolean;
+  /** The signed-in reader may withdraw this managed book. */
+  withdrawable?: boolean;
 };
 export type DownloadUnit = "series" | "book";
 export type ManifestSeries = {
@@ -142,7 +144,8 @@ export function libraryManifest(
             json_extract(e.metadata_json, '$.authorSort') AS author_sort, c.sha256 AS cover_sha256
      FROM books b LEFT JOIN editions e ON e.id = b.edition_id
      LEFT JOIN edition_covers c ON c.edition_id = e.id
-     WHERE b.missing_since IS NULL ORDER BY b.user_order IS NULL, b.user_order, b.source_order, b.title`,
+     WHERE b.missing_since IS NULL AND b.withdrawn_at IS NULL
+     ORDER BY b.user_order IS NULL, b.user_order, b.source_order, b.title`,
   ).all() as Array<{
     id: string;
     series_id: string;
@@ -217,7 +220,7 @@ export function bookCover(db: Database, bookId: string, hash: string, sources: V
     `SELECT s.source_id, c.jpeg
      FROM books b JOIN series s ON s.id = b.series_id
      JOIN edition_covers c ON c.edition_id = b.edition_id
-     WHERE b.id = ? AND c.sha256 = ? AND b.missing_since IS NULL AND s.missing_since IS NULL`,
+     WHERE b.id = ? AND c.sha256 = ? AND b.missing_since IS NULL AND s.missing_since IS NULL AND b.withdrawn_at IS NULL`,
   ).get(bookId, hash) as { source_id: string; jpeg: Uint8Array } | undefined;
   if (row && canSee(sources, row.source_id)) return row.jpeg;
 }
@@ -248,9 +251,9 @@ export function getChapter(db: Database, bookId: string, number: number): Chapte
   };
 }
 
-/** The source a book belongs to, or null for an unknown book. */
+/** The source serving a book, or null if the book is unknown or withdrawn. */
 export function bookSourceId(db: Database, bookId: string): string | null {
-  const row = db.prepare("SELECT s.source_id FROM books b JOIN series s ON s.id = b.series_id WHERE b.id = ?").get(bookId) as
+  const row = db.prepare("SELECT s.source_id FROM books b JOIN series s ON s.id = b.series_id WHERE b.id = ? AND b.withdrawn_at IS NULL").get(bookId) as
     | { source_id: string }
     | undefined;
   return row?.source_id ?? null;

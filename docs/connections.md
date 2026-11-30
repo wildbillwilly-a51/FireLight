@@ -22,6 +22,13 @@ containers. Create `jobs` and `inbox` under that folder. Set SABnzbd's
 `firelight` category to finish in `jobs`. If you use another category for
 manual imports, direct it to `inbox`.
 
+Keep SABnzbd's separate job folders and unpacking-folder renaming enabled,
+and turn off category sorting for these folders. A completed book must be
+inside its job subfolder, such as `inbox/A completed release/book.epub`.
+FireLight waits until each folder and its files have been stable for at least
+two minutes. In-progress or failed job folders and loose files at the top of
+`inbox` are skipped.
+
 Add a separate `compose.downloads.yaml` file to your install folder. Replace
 `./completed-downloads` with the folder that both apps can see.
 

@@ -4,6 +4,14 @@ Keep the Compose project name and its two volumes across updates. The data
 volume holds the library and reader data. The settings volume holds the setup
 code and the key that protects optional connections.
 
+## Withdraw a book
+
+In **Edit library**, open a book’s removal dialog and select **Withdraw from
+FireLight**. Readers can withdraw their own Private books. An administrator
+can withdraw Shared books. Downloads are removed when each device next syncs.
+Use **Withdrawn books** in **Edit library** to restore a book and its saved
+places. FireLight keeps the original in its storage and backups for recovery.
+
 ## HTTPS and other devices
 
 The supplied Compose file listens on the Docker host's loopback interface.

@@ -12,7 +12,7 @@ required. Put the beta image archive and release `compose.yaml` in one folder.
 Run these commands from that folder.
 
 ```sh
-docker image load -i firelight-0.1.0-beta.1-linux-amd64.tar.gz
+docker image load -i firelight-0.1.0-beta.2-linux-amd64.tar.gz
 docker compose up -d --wait
 docker compose exec firelight cat /config/setup-code
 ```
@@ -33,7 +33,7 @@ to enable book discovery or downloads.
 ## Build from source
 
 To build a FireLight image from this source, run
-`docker build -t firelight:0.1.0-beta.1 .` from this repository. Then follow the
+`docker build -t firelight:0.1.0-beta.2 .` from this repository. Then follow the
 Docker startup steps beginning with `docker compose up`.
 
 FireLight is licensed under the [MIT License](LICENSE).

@@ -244,7 +244,7 @@ function bookSource(db: Database, bookId: string): string | null {
   return row?.source_id ?? null;
 }
 
-const SOURCE_OF_BOOK = "(SELECT s.source_id FROM books b JOIN series s ON s.id = b.series_id WHERE b.id = book_id)";
+const SOURCE_OF_BOOK = "(SELECT s.source_id FROM books b JOIN series s ON s.id = b.series_id WHERE b.id = book_id AND b.withdrawn_at IS NULL)";
 
 /** Every device's latest place, newest first, for books the reader may still see. */
 export function listPositions(db: Database, reader: Reader): StoredPosition[] {

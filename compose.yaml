@@ -1,6 +1,6 @@
 services:
   firelight:
-    image: firelight:0.1.0-beta.1
+    image: firelight:0.1.0-beta.2
     pull_policy: never
     restart: unless-stopped
     ports:

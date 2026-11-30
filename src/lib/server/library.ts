@@ -135,14 +135,14 @@ export function ownedBookKeys(visible: Visible): Set<string> {
   const owned = new Set<string>();
   const keys = db.prepare(`
     SELECT k.key, s.source_id FROM book_keys k JOIN books b ON b.id = k.book_id JOIN series s ON s.id = b.series_id
-    WHERE b.missing_since IS NULL AND b.file_missing_since IS NULL
+    WHERE b.missing_since IS NULL AND b.file_missing_since IS NULL AND b.withdrawn_at IS NULL
   `).all() as { key: string; source_id: string }[];
   for (const { key, source_id: source } of keys) {
     if (canSee(visible, source)) owned.add(key);
   }
   const titles = db.prepare(`
     SELECT b.title, b.author, s.source_id FROM books b JOIN series s ON s.id = b.series_id
-    WHERE b.author IS NOT NULL AND b.missing_since IS NULL AND b.file_missing_since IS NULL
+    WHERE b.author IS NOT NULL AND b.missing_since IS NULL AND b.file_missing_since IS NULL AND b.withdrawn_at IS NULL
   `).all() as { title: string; author: string; source_id: string }[];
   for (const entry of titles) {
     if (canSee(visible, entry.source_id)) {

@@ -8,7 +8,7 @@ import { canSee, type Reader } from "../accounts/users.ts";
 import { BOOK_FORMATS, maxBytesFor, sameFile, type ImportRequest } from "../books/contract.ts";
 import { SHARED_UPLOADS_ID, UPLOAD_CHUNK_BYTES, uploadSourceId, type BookDestination } from "../books/destination.ts";
 import { DOWNLOAD_SETTLE_MS, type IntakeBook } from "../books/download-intake.ts";
-import { recordImport } from "../books/scan.ts";
+import { recordImport, WithdrawnBookImport } from "../books/scan.ts";
 import { dataDir } from "./config.ts";
 import { database, importBook } from "./library.ts";
 
@@ -25,6 +25,12 @@ export class UploadProblem extends Error {
   constructor(status: number, message: string) {
     super(message);
     this.status = status;
+  }
+}
+
+export class WithdrawnUpload extends UploadProblem {
+  constructor() {
+    super(409, "This book was withdrawn. You can restore it from Edit library.");
   }
 }
 
@@ -256,16 +262,19 @@ export function finishUpload(reader: Reader, id: string, authorized: (sourceId: 
     const hash = createHash("sha256");
     for await (const part of createReadStream(/*turbopackIgnore: true*/ original)) hash.update(part);
     const sha = hash.digest("hex");
-    const duplicate = () => db.prepare("SELECT book_id FROM editions WHERE source_id = ? AND sha256 = ?").get(row.source_id, sha) as
-      { book_id: string } | undefined;
-    async function already(bookId: string) {
-      db.prepare("UPDATE managed_uploads SET book_id = ?, updated_at = ? WHERE id = ?").run(bookId, Date.now(), id);
-      await removeFile(original, partial ? files.stage : files.saved);
-      return { bookId, duplicate: true };
+    const duplicate = () => db.prepare(`
+      SELECT e.book_id, b.withdrawn_at FROM editions e JOIN books b ON b.id = e.book_id
+      WHERE e.source_id = ? AND e.sha256 = ?`).get(row.source_id, sha) as
+      { book_id: string; withdrawn_at: string | null } | undefined;
+    async function already(book: NonNullable<ReturnType<typeof duplicate>>, file: string, directory: string) {
+      if (book.withdrawn_at) throw new WithdrawnUpload();
+      db.prepare("UPDATE managed_uploads SET book_id = ?, updated_at = ? WHERE id = ?").run(book.book_id, Date.now(), id);
+      await removeFile(file, directory);
+      return { bookId: book.book_id, duplicate: true };
     }
     const known = duplicate();
     if (!authorized(row.source_id)) throw new UploadProblem(403, "Your access changed. Sign in and try again.");
-    if (known) return already(known.book_id);
+    if (known) return already(known, original, partial ? files.stage : files.saved);
     const result = await importBook(request);
     if (!result.ok) throw new UploadProblem(422, result.message);
     if (partial) {
@@ -276,13 +285,14 @@ export function finishUpload(reader: Reader, id: string, authorized: (sourceId: 
     if (!current.isFile() || !sameFile(current, request)) throw new UploadProblem(409, "The file changed during the upload.");
     if (!authorized(row.source_id)) throw new UploadProblem(403, "Your access changed. Sign in and try again.");
     const raced = duplicate();
-    if (raced) {
-      db.prepare("UPDATE managed_uploads SET book_id = ?, updated_at = ? WHERE id = ?").run(raced.book_id, Date.now(), id);
-      await removeFile(files.final, files.saved);
-      return { bookId: raced.book_id, duplicate: true };
+    if (raced) return already(raced, files.final, files.saved);
+    try {
+      const bookId = recordImport(db, row.source_id, `files/${id}/${row.name}`, sha, result.book, null, new Date().toISOString(),
+        { uploadId: id, size: row.bytes, mtimeMs: request.mtimeMs });
+      return { bookId, duplicate: false };
+    } catch (error) {
+      if (error instanceof WithdrawnBookImport) throw new WithdrawnUpload();
+      throw error;
     }
-    const bookId = recordImport(db, row.source_id, `files/${id}/${row.name}`, sha, result.book, null, new Date().toISOString(),
-      { uploadId: id, size: row.bytes, mtimeMs: request.mtimeMs });
-    return { bookId, duplicate: false };
   });
 }

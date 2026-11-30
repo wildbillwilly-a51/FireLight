@@ -64,7 +64,7 @@ test("edition scoping keeps an imported book, file and cover linked during upgra
     `).run(edition, stamp, stamp);
     db.prepare("INSERT INTO edition_covers (edition_id, sha256, jpeg) VALUES (?, 'cover-hash', X'12')").run(edition);
 
-    assert.deepEqual(migrate(db, MIGRATIONS), ["0010_book_destinations.sql", "0011_managed_uploads.sql", "0012_book_downloads.sql", "0013_managed_linked_books.sql"]);
+    assert.deepEqual(migrate(db, MIGRATIONS), ["0010_book_destinations.sql", "0011_managed_uploads.sql", "0012_book_downloads.sql", "0013_managed_linked_books.sql", "0016_managed_book_withdrawal.sql"]);
     const kept = db.prepare(`
       SELECT e.id, e.source_id, f.path, c.sha256 FROM editions e
       JOIN book_files f ON f.edition_id = e.id JOIN edition_covers c ON c.edition_id = e.id
@@ -87,7 +87,7 @@ test("0002 upgrades a populated database without losing places, bookmarks or the
     (table) => (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n,
   );
   const before = counts();
-  assert.deepEqual(migrate(db, MIGRATIONS), ["0002_book_files.sql", "0003_retry_failed_books.sql", "0004_accounts.sql", "0005_library_management.sql", "0006_edition_covers.sql", "0007_collections.sql", "0008_discover_saved.sql", "0009_local_accounts.sql", "0010_book_destinations.sql", "0011_managed_uploads.sql", "0012_book_downloads.sql", "0013_managed_linked_books.sql"]);
+  assert.deepEqual(migrate(db, MIGRATIONS), ["0002_book_files.sql", "0003_retry_failed_books.sql", "0004_accounts.sql", "0005_library_management.sql", "0006_edition_covers.sql", "0007_collections.sql", "0008_discover_saved.sql", "0009_local_accounts.sql", "0010_book_destinations.sql", "0011_managed_uploads.sql", "0012_book_downloads.sql", "0013_managed_linked_books.sql", "0016_managed_book_withdrawal.sql"]);
   assert.deepEqual(counts(), before);
   assert.equal((db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys, 1);
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);

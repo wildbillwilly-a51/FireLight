@@ -121,6 +121,66 @@ test("local accounts and private or shared books work in an isolated installatio
       headers: { "X-FireLight-Account": admin.id },
     });
     expect(denied.status()).toBe(404);
+
+    const removable = "A Book to Withdraw";
+    const extra = await openAdd(page);
+    await extra.getByRole("button", { name: "Shared library", exact: true }).click();
+    await extra.getByLabel("Book files").setInputFiles({
+      name: `${removable}.txt`, mimeType: "text/plain", buffer: Buffer.from(PROSE),
+    });
+    await extra.getByRole("button", { name: "Add to library" }).click();
+    await expect(extra.getByText("Added to Shared library.")).toBeVisible();
+    await extra.getByRole("button", { name: "Close", exact: true }).click();
+    const libraryBook = (await titles(reader)).find((item) => item.title === removable)!;
+    const readerAccount = await account(reader);
+    const readerHeaders = { ...WRITE, "X-FireLight-Account": readerAccount.id };
+    const adminHeaders = { ...WRITE, "X-FireLight-Account": admin.id };
+    const endpoint = (id: string) => `/api/books/${id}/withdraw`;
+    expect((await reader.request.post(endpoint(libraryBook.id), { headers: readerHeaders })).status()).toBe(404);
+    expect((await page.request.post(endpoint(readerCopy!.id), { headers: adminHeaders })).status()).toBe(404);
+    await readerPage.goto(`/?book=${libraryBook.id}`);
+    await expect(readerPage.getByText(PROSE, { exact: true })).toBeVisible();
+    const installed = () => readerPage.evaluate(({ dbName, bookId }) => new Promise<boolean>((resolve, reject) => {
+      const open = indexedDB.open(dbName);
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const get = open.result.transaction("kv").objectStore("kv").get("installed");
+        get.onerror = () => reject(get.error);
+        get.onsuccess = () => { resolve(Object.hasOwn(get.result ?? {}, bookId)); open.result.close(); };
+      };
+    }), { dbName: `firelight-${readerAccount.id}`, bookId: libraryBook.id });
+    await expect.poll(installed).toBe(true);
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitemcheckbox", { name: "Edit library" }).click();
+    const remove = page.getByRole("button", { name: `Remove ${removable} from library` });
+    const prompt = page.getByRole("alertdialog");
+    await remove.click();
+    await prompt.getByRole("checkbox", { name: "Withdraw from FireLight" }).check();
+    await prompt.getByRole("button", { name: "Cancel" }).click();
+    await expect(prompt).toBeHidden();
+    await remove.click();
+    await page.locator(".fl-prompt-backdrop").click({ position: { x: 4, y: 4 } });
+    await expect(prompt).toBeHidden();
+    await remove.click();
+    await prompt.getByRole("checkbox", { name: "Withdraw from FireLight" }).check();
+    const withdraw = prompt.getByRole("button", { name: "Withdraw book" });
+    await expect(withdraw).toHaveCSS("min-height", "44px");
+    await page.screenshot({ path: "test-results/screens/withdraw-managed-book.png" });
+    await withdraw.click();
+    await expect(prompt).toBeHidden();
+    await expect(remove).toHaveCount(0);
+    expect((await reader.request.get(`/api/books/${libraryBook.id}/chapters?numbers=1`, { headers: readerHeaders })).status()).toBe(404);
+    await reader.setOffline(true);
+    await reader.setOffline(false);
+    await expect(readerPage.getByText("This book is not in your library.")).toBeVisible({ timeout: 30_000 });
+    await expect.poll(installed).toBe(false);
+    const withdrawn = page.getByRole("region", { name: "Withdrawn books" });
+    await expect(withdrawn).toContainText(removable);
+    await withdrawn.getByRole("button", { name: "Restore", exact: true }).click();
+    await expect(withdrawn).toHaveCount(0);
+    expect((await titles(reader)).find((item) => item.title === removable)?.id).toBe(libraryBook.id);
+    await page.getByRole("button", { name: "Done", exact: true }).click();
+
     await readerPage.goto(`/?book=${readerCopy!.id}`);
     await expect(readerPage.getByText(PROSE, { exact: true })).toBeVisible();
     await reader.setOffline(true);

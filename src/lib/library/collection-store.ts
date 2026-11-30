@@ -35,7 +35,7 @@ function catalogBooks(db: Database, reader: Reader) {
       (sh.removed_at IS NOT NULL) AS removed
     FROM books b JOIN series s ON s.id = b.series_id JOIN sources src ON src.id = s.source_id
     LEFT JOIN shelf sh ON sh.book_id = b.id AND sh.owner_id = ?
-    WHERE b.missing_since IS NULL AND s.missing_since IS NULL AND src.owner_user_id IS NULL
+    WHERE b.missing_since IS NULL AND s.missing_since IS NULL AND b.withdrawn_at IS NULL AND src.owner_user_id IS NULL
     ORDER BY b.title COLLATE NOCASE, b.id
   `).all(reader.id) as (SuggestionBook & { sourceId: string; archived: number; removed: number })[];
   return rows.filter((book) => canSee(reader.sources, book.sourceId));

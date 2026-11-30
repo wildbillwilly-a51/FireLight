@@ -2,6 +2,7 @@
 import { libraryManifest, type ContentFormat } from "@/lib/library/queries.ts";
 import { listCollections } from "@/lib/library/collection-store.ts";
 import { visibleCollections } from "@/lib/library/collections.ts";
+import { managedBookAccess } from "@/lib/library/withdrawal.ts";
 import { isAdmin, signedIn } from "@/lib/server/account.ts";
 import { json } from "@/lib/server/http.ts";
 import { database, deletableBookIds, refreshLibrary, sourceStatuses } from "@/lib/server/library.ts";
@@ -41,10 +42,12 @@ export async function GET(request: Request) {
   }));
   const failing = sources.find((source) => source.problem);
   const series = libraryManifest(database(), { formats, sources: visible });
+  const managed = managedBookAccess(database(), signed.reader, admin);
   // Admins learn which book files they may delete.
-  if (admin) {
-    const deletable = deletableBookIds();
-    for (const book of series.flatMap((item) => item.books)) if (deletable.has(book.id)) book.deletable = true;
+  const deletable = admin ? deletableBookIds() : new Set<string>();
+  for (const book of series.flatMap((item) => item.books)) {
+    if (deletable.has(book.id)) book.deletable = true;
+    if (managed.withdrawable.has(book.id)) book.withdrawable = true;
   }
   return json({
     generatedAt: new Date().toISOString(),
@@ -56,6 +59,8 @@ export async function GET(request: Request) {
     },
     sources,
     series,
+    withdrawn: managed.withdrawn,
+    restorable: managed.restorable,
     collections: visibleCollections(listCollections(database()), new Set(series.flatMap((item) => item.books.map((book) => book.id)))),
   });
 }

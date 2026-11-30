@@ -379,6 +379,9 @@ function linkFile(db: Database, sourceId: string, rel: string, sha: string, edit
   ).run(other ? "duplicate" : "imported", sha, editionId, note, sourceId, rel);
 }
 
+/** Automatic and manual imports cannot bring back a deliberately withdrawn title. */
+export class WithdrawnBookImport extends Error {}
+
 /** Finds the book for new content, creates its edition, and installs its chapters when it should be read. */
 export function recordImport(
   db: Database,
@@ -396,6 +399,9 @@ export function recordImport(
   return transaction(db, () => {
     const bookId = match.bookId ?? newBookId(db);
     if (managedFile) {
+      if (match.bookId && db.prepare("SELECT 1 FROM books WHERE id = ? AND withdrawn_at IS NOT NULL").get(bookId)) {
+        throw new WithdrawnBookImport();
+      }
       db.prepare(`
         INSERT INTO book_files (source_id, path, format, size, mtime_ms, state, first_seen_at, last_seen_at)
         VALUES (?, ?, ?, ?, ?, 'seen', ?, ?)

@@ -7,7 +7,7 @@ import { SHARED_UPLOADS_ID, type BookDestination } from "../books/destination.ts
 import { downloadJobId, intakeFolders, intakeOverlaps, readyIntakeBooks, type IntakeBook } from "../books/download-intake.ts";
 import { dataDir, sourceSettings } from "./config.ts";
 import { database } from "./library.ts";
-import { importCompletedFile, UploadProblem } from "./managed-uploads.ts";
+import { importCompletedFile, UploadProblem, WithdrawnUpload } from "./managed-uploads.ts";
 
 type Folders = { jobs: string; inbox: string };
 
@@ -71,7 +71,7 @@ async function addCompleted(download: Download, files: IntakeBook[]) {
     writeState(download.id, "added");
   } catch (error) {
     // Leave the job in its chosen destination. A retry uses existing per-library deduplication.
-    const rejected = error instanceof UploadProblem && error.status === 422;
+    const rejected = error instanceof WithdrawnUpload || (error instanceof UploadProblem && error.status === 422);
     writeState(download.id, "held", rejected ? undefined : Date.now() + 60 * 60_000);
     throw error;
   } finally {

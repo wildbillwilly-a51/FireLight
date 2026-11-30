@@ -13,7 +13,8 @@ import { importEpub } from "../src/lib/books/epub.ts";
 import { recordImport } from "../src/lib/books/scan.ts";
 import { openDatabase } from "../src/lib/db/database.ts";
 import { applyOperations, listBookmarks, listPositions } from "../src/lib/library/positions.ts";
-import { getChapter, libraryManifest } from "../src/lib/library/queries.ts";
+import { bookSourceId, getChapter, libraryManifest } from "../src/lib/library/queries.ts";
+import { managedBookAccess, setBookWithdrawal } from "../src/lib/library/withdrawal.ts";
 import { makeEpub } from "./fixtures/epub-builder.ts";
 
 const FILE = "firelight.sqlite3";
@@ -148,6 +149,35 @@ test("a live WAL backup restores both originals, reader access, and reading stat
     assert.deepEqual(ids(recoveredReader).sort(), [personal.id, shared.id].sort());
     assert.deepEqual(listPositions(recovered, recoveredReader), positions);
     assert.deepEqual(listBookmarks(recovered, recoveredReader), bookmarks);
+    assert.match(getChapter(recovered, personal.id, 1)?.text ?? "", /lantern was still shining/);
+  } finally {
+    recovered.close();
+  }
+});
+
+test("withdrawal preserves originals and identities through backup without republishing books", async t => {
+  const { db, data, backup, restored, copies, reader, admin } = await fixture(t);
+  const [personal, shared] = copies;
+  const owner = readerOf(db, reader);
+  const librarian = readerOf(db, admin);
+  assert.equal(setBookWithdrawal(db, personal.id, librarian, true, true), false);
+  assert.equal(setBookWithdrawal(db, shared.id, owner, false, true), false);
+  assert.equal(setBookWithdrawal(db, personal.id, owner, false, true), true);
+  assert.equal(setBookWithdrawal(db, personal.id, owner, false, true), true);
+  assert.equal(bookSourceId(db, personal.id), null);
+  assert.equal(bookSourceId(db, shared.id), shared.source);
+  assert.deepEqual(managedBookAccess(db, librarian, true).withdrawn, []);
+  assert.deepEqual(managedBookAccess(db, owner, false).restorable.map(book => book.id), [personal.id]);
+  cli("backup", data, backup);
+  cli("restore", backup, restored);
+  assert.deepEqual(readFileSync(path.join(restored, personal.file)), EPUB);
+  const recovered = openDatabase(path.join(restored, FILE), MIGRATIONS);
+  try {
+    assert.equal(bookSourceId(recovered, personal.id), null);
+    assert.deepEqual(libraryManifest(recovered, { sources: owner.sources }).flatMap(s => s.books.map(b => b.id)), [shared.id]);
+    assert.equal(setBookWithdrawal(recovered, personal.id, owner, false, false), true);
+    assert.equal(setBookWithdrawal(recovered, personal.id, owner, false, false), true);
+    assert.equal(bookSourceId(recovered, personal.id), personal.source);
     assert.match(getChapter(recovered, personal.id, 1)?.text ?? "", /lantern was still shining/);
   } finally {
     recovered.close();
