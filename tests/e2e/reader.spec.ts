@@ -2,6 +2,7 @@
 // library, scroll reader, place restore, offline start, new chapters.
 
 import { expect, test, type Page } from "@playwright/test";
+import { showReadingControls } from "./reader-controls.ts";
 
 const CONTROL = "http://127.0.0.1:3201";
 
@@ -13,7 +14,7 @@ test.beforeEach(({ page }) => {
 });
 const SHOTS = "test-results/screens";
 
-async function control(action: "offline" | "online" | "stage/2") {
+async function control(action: "offline" | "online" | "stage/1" | "stage/2" | "auth/expire" | "auth/restore") {
   const response = await fetch(`${CONTROL}/${action}`, { method: "POST" });
   expect(response.status).toBe(204);
 }
@@ -67,6 +68,14 @@ async function readTo(page: Page, chapter: number, paragraph: number) {
     { chapter, paragraph },
   );
   await page.waitForTimeout(1500); // the place is saved 0.7 s after scrolling stops
+}
+
+async function jumpToChapter(page: Page, chapter: number) {
+  const contents = page.getByRole("button", { name: "Contents and bookmarks" });
+  if (!(await contents.isVisible())) await showReadingControls(page);
+  await contents.click();
+  await page.getByRole("dialog", { name: "Contents and bookmarks" }).locator(".fl-contents-row").nth(chapter - 1).click();
+  await expect(page.locator(".fl-reader")).toHaveAttribute("data-place", new RegExp(`^${chapter}:`));
 }
 
 // No pinch or double-tap zoom (owner, 2026-11-14): text size is in the Aa menu,
@@ -154,7 +163,8 @@ test("the library shows one tile per story, in started order, and a story's book
   // One view button, showing the view you are in.
   await page.getByRole("button", { name: "Icon view. Switch to list view" }).click();
   await expect(page.getByRole("button", { name: "List view. Switch to icon view" })).toBeVisible();
-  await page.getByRole("button", { name: "Switch to light" }).click();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Switch to light" }).click();
   await page.screenshot({ path: `${SHOTS}/library-list-light.png` });
 
   // Preferences persist across a reload.
@@ -185,10 +195,10 @@ test("search, sort and 'only on this device' narrow and order the library; searc
   // The header fits a phone: nothing scrolls sideways and the search box is usable.
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   const search = page.getByRole("searchbox", { name: "Search library" });
-  expect((await search.boundingBox())!.width).toBeGreaterThan(120);
-  for (const active of ["Reading", "Finished", "All"]) {
+  expect((await search.boundingBox())!.width).toBeGreaterThanOrEqual(120);
+  for (const active of ["In progress", "Finished", "Any status"]) {
     await page.getByRole("button", { name: active, exact: true }).click();
-    for (const label of ["All", "Reading", "Finished"]) {
+    for (const label of ["Any status", "In progress", "Finished"]) {
       const chip = page.getByRole("button", { name: label, exact: true });
       await expect(chip).toHaveAttribute("aria-pressed", String(label === active));
       if (label === active) {
@@ -234,12 +244,12 @@ test("search, sort and 'only on this device' narrow and order the library; searc
   await page.keyboard.press("Escape");
   await expect(page.getByRole("menu", { name: "Sort and show" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Sort: Title, Z to A" })).toBeFocused();
-  // Opening the menu starts on the current choice; arrows move; Done closes it.
+  // Opening the menu starts on the current choice; arrows move; Close dismisses it.
   await page.getByRole("button", { name: "Sort: Title, Z to A" }).click();
   await expect(page.getByRole("menuitemradio", { name: "Title" })).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("menuitemradio", { name: "Author" })).toBeFocused();
-  await page.getByRole("menuitem", { name: "Done" }).click();
+  await page.getByRole("menuitem", { name: "Close" }).click();
   await expect(page.getByRole("menu", { name: "Sort and show" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Sort: Title, Z to A" })).toBeFocused();
   // The sort is kept on this device.
@@ -275,11 +285,13 @@ test("the reader returns to the same place after a reload and after reading anot
   await expect(page.locator("section.fl-chapter").first()).toBeVisible();
   await expect.poll(() => topParagraph(page)).toBe(place);
 
-  await page.getByRole("button", { name: "Library" }).click();
+  await showReadingControls(page);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await expect(page.locator(".fl-continue")).toContainText("Salt and Cinder");
   await openBook(page, "The Lantern Road", "The Lantern Road");
   // Back from a book opened in a collection goes to that collection, then the library.
-  await page.getByRole("button", { name: "Library" }).click();
+  await showReadingControls(page);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await expect(page.locator(".fl-collection-title")).toHaveText("The Lantern Road");
   await page.getByRole("button", { name: "Back to library" }).click();
   await page.locator(".fl-continue").getByRole("button", { name: "Resume" }).click();
@@ -293,7 +305,8 @@ test("the app opens offline with downloaded books at the saved place", async ({ 
   await openBook(page, "Salt and Cinder", "Salt and Cinder");
   // A fresh browser adopts the place saved by the previous test's device.
   await expect.poll(() => topParagraph(page)).toBe("2:6");
-  await page.getByRole("button", { name: "Library" }).click();
+  await showReadingControls(page);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await expect(page.locator(".fl-status")).toContainText("Downloaded books available offline", { timeout: 60_000 });
 
   await control("offline");
@@ -316,7 +329,8 @@ test("the app opens offline with downloaded books at the saved place", async ({ 
 test("a newly accepted chapter appears after reconnecting, with no manual step", async ({ page }) => {
   await page.goto("/");
   await openBook(page, "The Lantern Road", "The Lantern Road: Second Telling");
-  await page.getByRole("button", { name: "Library" }).click();
+  await showReadingControls(page);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await expect(page.locator(".fl-status")).toContainText(/synced/i, { timeout: 30_000 });
   await expect(page.getByText(/\d+ new/)).toHaveCount(0);
 
@@ -330,4 +344,180 @@ test("a newly accepted chapter appears after reconnecting, with no manual step",
   await expect(page.locator(".fl-status")).toContainText("Downloaded books available offline", { timeout: 30_000 });
   await openBook(page, "The Lantern Road", "The Lantern Road: Second Telling");
   await expect(page.getByText("1 new")).toHaveCount(0);
+});
+
+test("Sync now explains a blocked sign-in and sync resumes when the session returns", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const initialLibrary = page.waitForResponse((response) => response.status() === 200 && response.url().includes("/api/library?"));
+  await page.goto("/");
+  await initialLibrary;
+  await openBook(page, "The Lantern Road", "The Lantern Road: Second Telling");
+  await showReadingControls(page);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await expect(page.locator(".fl-status")).toContainText(/synced/i);
+  try {
+    await control("auth/expire");
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Sync now" }).click();
+    const signIn = page.getByRole("link", { name: "Sign in to continue" });
+    await expect(signIn).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "More", exact: true })).toBeFocused();
+
+    await openBook(page, "The Lantern Road", "The Lantern Road: Second Telling");
+    await jumpToChapter(page, 2);
+    await showReadingControls(page);
+    await page.getByRole("button", { name: "Library", exact: true }).click();
+    const methods: string[] = [];
+    page.on("request", (request) => {
+      if (new URL(request.url()).pathname === "/api/sync") methods.push(request.method());
+    });
+
+    await page.context().setOffline(true);
+    await expect(page.locator(".fl-status")).toContainText("Offline");
+    const probe = page.waitForResponse((response) => response.status() === 303 && new URL(response.url()).pathname === "/api/sync");
+    await page.context().setOffline(false);
+    await probe;
+    expect(methods).toEqual(["GET"]);
+    await expect(signIn).toBeVisible();
+
+    await control("auth/restore");
+    // Another window can restore the shared portal session without a reload here.
+    const refreshed = page.waitForResponse((response) => response.status() === 200 && response.url().includes("/api/library?"));
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await refreshed;
+    expect(methods).toEqual(["GET", "GET", "POST"]);
+    await expect(signIn).toHaveCount(0);
+    await expect(page.locator(".fl-status")).toContainText(/synced/i);
+  } finally {
+    await control("auth/restore");
+  }
+});
+
+test("leaving the reader queues the newest place behind an unfinished save", async ({ page }) => {
+  await page.goto("/");
+  await openBook(page, "The Lantern Road", "The Lantern Road: Second Telling");
+  const reader = page.locator(".fl-reader");
+  const { promise: firstUpload, resolve: started } = Promise.withResolvers<void>();
+  const { promise: continueUpload, resolve: release } = Promise.withResolvers<void>();
+  let uploadCount = 0;
+  await page.route("**/api/sync", async (route) => {
+    if (route.request().method() === "POST" && ++uploadCount === 1) {
+      started();
+      await continueUpload;
+    }
+    await route.continue();
+  });
+  try {
+    await jumpToChapter(page, 3);
+    await firstUpload;
+    const oldPlace = await reader.getAttribute("data-place");
+    await jumpToChapter(page, 4);
+    const newPlace = await reader.getAttribute("data-place");
+    expect(newPlace).not.toBe(oldPlace);
+    const uploaded = page.waitForRequest((request) => {
+      if (new URL(request.url()).pathname !== "/api/sync" || request.method() !== "POST") return false;
+      const { operations } = request.postDataJSON() as { operations: Array<{
+        kind: string;
+        anchor?: { chapter: number; paragraph: number; offset: number };
+      }> };
+      return operations.some(({ kind, anchor }) => kind === "position" && anchor &&
+        `${anchor.chapter}:${anchor.paragraph}:${anchor.offset}` === newPlace);
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    await page.waitForTimeout(250); // Let the hide-time local write finish while the first upload is held.
+    release();
+    await uploaded;
+  } finally {
+    release();
+  }
+});
+
+test("an expired sign-in keeps the downloaded reader and resumes it after sign-in", async ({ page }) => {
+  await control("stage/1");
+  await page.setViewportSize({ width: 320, height: 620 });
+  await page.goto("/");
+  await expect(page.locator(".fl-status")).toContainText(/synced/i);
+  await openBook(page, "The Lantern Road", "The Lantern Road: Second Telling");
+  const reader = page.locator(".fl-reader");
+  const chapter = (number: number) => reader.locator(`section[data-chapter="${number}"]`);
+  const bookUrl = page.url();
+  const isSyncUpload = (url: string, method: string) => new URL(url).pathname === "/api/sync" && method === "POST";
+  let deniedUploads = 0;
+  page.on("response", (response) => {
+    if (response.status() === 303 && isSyncUpload(response.url(), response.request().method())) deniedUploads++;
+  });
+  try {
+    await control("auth/expire");
+    await control("stage/2");
+    // A save from the reader encounters the real auth redirect before the next full sync.
+    const denied = page.waitForResponse((response) => response.status() === 303 && isSyncUpload(response.url(), response.request().method()));
+    await jumpToChapter(page, 7);
+    await denied;
+    const end = reader.locator(".fl-book-end");
+    await expect(end).toContainText("LAST DOWNLOADED CHAPTER");
+    await expect(chapter(8)).toHaveCount(0);
+
+    await readTo(page, 7, 2);
+    // Give the normal delayed upload time to run if the expiry guard is missing.
+    await page.waitForTimeout(4500);
+    expect(deniedUploads).toBe(1);
+
+    await showReadingControls(page);
+    await page.getByRole("button", { name: "Library", exact: true }).click();
+    const status = page.getByRole("status").filter({ hasText: "Library may be out of date" });
+    await expect(status.getByRole("link", { name: "Sign in to continue" })).toBeInViewport();
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await expect(page.getByRole("menuitem", { name: "Sign in to continue" })).toBeVisible();
+    await page.getByRole("menuitem", { name: "Close" }).click();
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.locator(".fl-browse-options-backdrop").click({ position: { x: 8, y: 8 } });
+    await expect(page.getByRole("menu")).toHaveCount(0);
+    await page.screenshot({ path: `${SHOTS}/sync-sign-in-library.png` });
+
+    await openBook(page, "The Lantern Road", "The Lantern Road: Second Telling");
+    await expect(reader).toHaveAttribute("data-place", /^7:/);
+    const signIn = reader.getByRole("link", { name: "Sign in to check for new chapters" });
+    await signIn.scrollIntoViewIfNeeded();
+    await expect(signIn).toBeInViewport();
+    await expect(end).not.toContainText("More chapters are downloading");
+    await page.screenshot({ path: `${SHOTS}/sync-sign-in-reader.png` });
+
+    // The same affordance must be visible and tappable on the paged end screen.
+    await showReadingControls(page);
+    await page.getByRole("button", { name: "Switch to pages" }).click();
+    const position = page.locator(".fl-reader-bottom-place");
+    const closeControls = page.getByRole("button", { name: "Close reading controls" });
+    await showReadingControls(page);
+    await page.getByRole("slider", { name: "Position in chapter" }).press("End");
+    await expect(reader).toHaveAttribute("data-page", /^7:/);
+    await closeControls.click();
+    await page.keyboard.press("ArrowRight");
+    await expect(reader).toHaveAttribute("data-page", /^-1:/);
+    await expect(signIn).toBeInViewport({ ratio: 1 });
+    const { width, height } = page.viewportSize()!;
+    await page.touchscreen.tap(width * 0.45, height * 0.25);
+    await expect(position).toHaveText("Saved copy");
+    await expect(page.getByRole("slider", { name: "Position in chapter" })).toHaveCount(0);
+    expect(await position.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await page.screenshot({ path: `${SHOTS}/sync-sign-in-pages.png`, animations: "disabled" });
+    await closeControls.click();
+
+    const signInRequest = page.waitForRequest((request) => request.isNavigationRequest() && new URL(request.url()).searchParams.has("sign-in"));
+    const uploadedPlace = page.waitForResponse((response) => response.status() === 200 && isSyncUpload(response.url(), response.request().method()));
+    const downloadedChapter = page.waitForResponse((response) => response.status() === 200 && response.url().includes("/chapters?numbers=8"));
+    await signIn.click();
+    expect(new URL((await signInRequest).url()).searchParams.get("book")).toBe(new URL(bookUrl).searchParams.get("book"));
+    await expect(page).toHaveURL(bookUrl);
+    await uploadedPlace;
+    await downloadedChapter;
+    await expect(reader).toHaveAttribute("data-place", /^7:/);
+    await showReadingControls(page);
+    await page.getByRole("button", { name: "Switch to scroll" }).click();
+    await jumpToChapter(page, 8);
+    await expect(chapter(8)).toBeAttached();
+    await expect(end).toContainText("END OF THE LANTERN ROAD: SECOND TELLING");
+  } finally {
+    await control("auth/restore");
+  }
 });

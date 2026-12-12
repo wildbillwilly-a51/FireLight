@@ -7,6 +7,7 @@
 //   full the sign-in proxy sign-in can run.
 // - Build assets and fonts: cache first.
 // - API calls: never cached here; the app keeps its own data in IndexedDB.
+// - Explicit audio downloads: seek directly into the local file.
 
 const SHELL = "/";
 const PREFIX = "firelight-shell-";
@@ -70,10 +71,46 @@ self.addEventListener("message", (event) => {
   })());
 });
 
+async function localAudiobook(request, account, filename) {
+  let file;
+  try {
+    const root = await navigator.storage.getDirectory();
+    const audio = await root.getDirectoryHandle("firelight-audio");
+    const folder = await audio.getDirectoryHandle(account);
+    file = await (await folder.getFileHandle(filename)).getFile();
+  } catch {
+    return new Response(null, { status: 404 });
+  }
+  if (!file.size) return new Response(null, { status: 404 });
+  const headers = { "Accept-Ranges": "bytes", "Content-Type": "audio/mp4", "Cache-Control": "no-store" };
+  const range = request.headers.get("Range");
+  const head = request.method === "HEAD";
+  if (!range) {
+    headers["Content-Length"] = String(file.size);
+    return new Response(head ? null : file.stream(), { headers });
+  }
+  const match = /^bytes=(\d*)-(\d*)$/i.exec(range);
+  const start = match?.[1] ? Number(match[1]) : Math.max(0, file.size - Number(match?.[2]));
+  const end = match?.[1] && match[2] ? Math.min(file.size - 1, Number(match[2])) : file.size - 1;
+  if (!match || (!match[1] && !match[2]) || !(start <= end)) {
+    headers["Content-Range"] = `bytes */${file.size}`;
+    return new Response(null, { status: 416, headers });
+  }
+  headers["Content-Range"] = `bytes ${start}-${end}/${file.size}`;
+  headers["Content-Length"] = String(end - start + 1);
+  return new Response(head ? null : file.slice(start, end + 1).stream(), { status: 206, headers });
+}
+
 self.addEventListener("fetch", (event) => {
   const { request } = event;
   const url = new URL(request.url);
-  if (request.method !== "GET" || url.origin !== self.location.origin) return;
+  if (url.origin !== self.location.origin) return;
+  const audio = /^\/__firelight\/audio\/(u_[0-9a-f]{20})\/([0-9a-f]{32}\.m4b)$/.exec(url.pathname);
+  if (audio && (request.method === "GET" || request.method === "HEAD")) {
+    event.respondWith(localAudiobook(request, audio[1], audio[2]));
+    return;
+  }
+  if (request.method !== "GET") return;
   if (url.pathname.startsWith("/api/")) return;
 
   if (request.mode === "navigate") {

@@ -1,6 +1,7 @@
 import { createHash, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 import { transaction, type Database } from "../db/database.ts";
-import { createLocalUser, findByIdentity, findByUsername, getUser, type Role, type User } from "../accounts/users.ts";
+import { createLocalUser, findByIdentity, findByUsername, getUser, saveManagedReader, type Role, type User } from "../accounts/users.ts";
+import { FAMILY_SOURCE, managedDefaults, type ManagedProfile } from "../accounts/reader-profile.ts";
 import { SHARED_UPLOADS_ID } from "../books/destination.ts";
 
 export const LOCAL_COOKIE = "firelight_local";
@@ -72,16 +73,17 @@ export function needsLocalSetup(db: Database): boolean {
     !db.prepare("SELECT 1 FROM local_passwords LIMIT 1").get();
 }
 
-export function addLocalUser(db: Database, username: string, hash: string, role: Role, setup = false): User | null {
+export function addLocalUser(db: Database, username: string, hash: string, role: Role, setup = false, profile?: ManagedProfile): User | null {
   return transaction(db, () => {
     if ((setup && !needsLocalSetup(db)) || findByUsername(db, username)) return null;
     const user = createLocalUser(db, username, role);
     db.prepare("INSERT INTO local_passwords (user_id, password_hash) VALUES (?, ?)").run(user.id, hash);
     if (role === "reader") {
+      if (profile) saveManagedReader(db, user.id, managedDefaults(profile));
       db.prepare(`
         INSERT INTO source_grants (user_id, source_id, created_at)
         SELECT ?, id, ? FROM sources WHERE id = ?
-      `).run(user.id, new Date().toISOString(), SHARED_UPLOADS_ID);
+      `).run(user.id, new Date().toISOString(), profile ? FAMILY_SOURCE : SHARED_UPLOADS_ID);
     }
     if (setup) {
       db.prepare("INSERT INTO app_state (key, value, updated_at) VALUES (?, ?, ?)").run(LOCAL_SETUP_KEY, user.id, new Date().toISOString());

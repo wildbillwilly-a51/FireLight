@@ -20,7 +20,7 @@ const keeper = {
   cached_similar_book_ids: [6, 2, 4, 9, 8, 7, 5],
   book_series: [{ position: 1, featured: true, series: { id: 13, name: "Lantern Tales" } }],
 };
-const sequel = work(2, "The Lantern Sequel");
+const sequel = { ...work(2, "The Lantern Sequel"), default_audio_edition: { id: 202, audio_seconds: 21_600 } };
 const quiet = work(9, "A Quiet Harbour");
 const owned = work(4, "The PDF Fixture");
 const future = {
@@ -41,12 +41,18 @@ const recentPreviewBooks = Array.from({ length: 14 }, (_, index) => work(300 + i
 const midnight = {
   ...work(21, "The Midnight Orchard"),
   description: "A gardener finds a lost map beneath the oldest tree.",
+  default_audio_edition: { id: 221, audio_seconds: 28_800 },
   release_date: "2000-01-01",
   book_series: [{ position: 2, featured: true, series: { id: 30, name: "Orchard Stories" } }],
   genre_tags: [{ tag: "Fantasy", tagSlug: "fantasy", count: 20 }],
   mood_tags: [{ tag: "lighthearted", count: 14 }],
   topic_tags: [{ tag: "found family", count: 12 }],
 };
+const releaseSearchBooks = [
+  work(500, "I,Robot", "Isaac Asimov"),
+  work(501, "The Summer I Turned Pretty: Amazon Exclusive Edition", "Jenny Han"),
+  { ...work(502, "The Audio Orchard"), default_ebook_edition: null, default_audio_edition: { id: 2502, audio_seconds: 1800 } },
+];
 
 const lists = [
   { id: 3, name: "NPR Top 100 Science Fiction Fantasy", ranked: true },
@@ -181,7 +187,7 @@ export function hardcoverFixture(body: { query?: string; variables?: Record<stri
   }
   if (query.includes("query DiscoveryTrending(")) {
     if (typeof variables.limit === "number" && variables.limit > 40) {
-      return { data: { books_trending: { ids: browseBooks.map(({ id }) => id) } } };
+      return { data: { books_trending: { ids: [...browseBooks.map(({ id }) => id), 502] } } };
     }
     return { data: { books_trending: { ids: [4, 6, 20, 7, 8, 5, 9, 24, 25, 26, ...trendingPreviewBooks.map(({ id }) => id)] } } };
   }
@@ -192,7 +198,7 @@ export function hardcoverFixture(body: { query?: string; variables?: Record<stri
     const titles = [
       work(26, "Beyond the Limit"), work(25, "Moon Over the River"), work(24, "The North Road"),
       works[4], sameSeries, owned, future, works[7], { ...works[5], canonical: leading }, leading,
-      midnight, ...browseBooks, ...trendingPreviewBooks,
+      midnight, keeper, ...browseBooks, ...trendingPreviewBooks, ...releaseSearchBooks,
     ];
     return { data: { books: titles.filter(({ id }) => ids.includes(id)).reverse() } };
   }
@@ -203,7 +209,7 @@ export function hardcoverFixture(body: { query?: string; variables?: Record<stri
     });
     return { data: { books0: [
       dated(quiet),
-      dated(work(21, "The Midnight Orchard")),
+      dated(midnight),
       dated(work(22, "An Old Book in a New Cover"), "2000-01-01"),
       dated(work(23, "Untitled Volume")),
       dated(work(27, "Before the Rain")),
@@ -226,7 +232,9 @@ export function hardcoverFixture(body: { query?: string; variables?: Record<stri
       : variables.type === "Series" && variables.text === "Orchard" ? [30]
       : variables.type === "List" && variables.text === "cozy mystery" ? [106, 998, 999, 105]
       : variables.type === "Prompt" && variables.text === "standalone fantasy" ? [999, 203]
-      : variables.type === "Book" && ["Midnight", "Stalled catalog", "Busy catalog"].includes(String(variables.text)) ? [21] : [];
+      : variables.type === "Book" && ["Midnight", "Stalled catalog", "Busy catalog"].includes(String(variables.text)) ? [21]
+      : variables.type === "Book" && variables.text === "Lantern Keeper" ? [1]
+      : variables.type === "Book" ? releaseSearchBooks.filter(({ title }) => title.split(":")[0] === variables.text).map(({ id }) => id) : [];
     return { data: { search: { ids } } };
   }
   if (query.includes("query CatalogSubjects")) {
@@ -236,7 +244,7 @@ export function hardcoverFixture(body: { query?: string; variables?: Record<stri
     return { data: { subject: { name: variables.id === 40 ? "Ada Quill" : "Orchard Stories", entries: [{ book: midnight }] } } };
   }
   if (query.includes("query CatalogBook")) {
-    return { data: { books_by_pk: [midnight, collected, ...browseBooks, ...works, ...trendingPreviewBooks, ...recentPreviewBooks]
+    return { data: { books_by_pk: [midnight, collected, ...browseBooks, ...works, ...trendingPreviewBooks, ...recentPreviewBooks, ...releaseSearchBooks]
       .find((book) => book.id === variables.id) ?? null } };
   }
   if (query.includes("query SeedByIsbn") && Array.isArray(variables.isbns) && variables.isbns.includes("9780000000002")) {

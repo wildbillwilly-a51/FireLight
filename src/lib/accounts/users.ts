@@ -4,6 +4,8 @@
 
 import { randomBytes } from "node:crypto";
 import { nowIso, transaction, type Database } from "../db/database.ts";
+import { DELIVERY_SOURCE_PREFIX, FAMILY_SOURCE, type ManagedProfile, type ManagedReader } from "./reader-profile.ts";
+import { defaultRatingAge, ratedBookIds } from "./content-ratings.ts";
 
 export type Role = "admin" | "reader";
 
@@ -30,7 +32,7 @@ export type Identity = {
 export type Visible = "all" | ReadonlySet<string>;
 
 /** A signed-in reader as the data layer needs them. */
-export type Reader = { id: string; sources: Visible };
+export type Reader = { id: string; sources: Visible; managed?: ManagedReader; ratedBooks?: ReadonlySet<string>; admin?: boolean };
 
 /** The setting naming the reader who receives the single-reader data. */
 export const LEGACY_OWNER_KEY = "legacy_owner_user";
@@ -133,20 +135,56 @@ export function ensureProxyUser(db: Database, username: string, now = new Date()
   );
 }
 
-export function visibleSources(db: Database, user: Pick<User, "id" | "role">): Visible {
+export function managedReader(db: Database, userId: string): ManagedReader | undefined {
+  const row = db.prepare("SELECT profile, library_enabled, catalog_enabled, requests_enabled FROM managed_readers WHERE user_id = ?")
+    .get(userId) as { profile: ManagedProfile; library_enabled: number; catalog_enabled: number; requests_enabled: number } | undefined;
+  if (row) return { profile: row.profile, library: Boolean(row.library_enabled), catalog: Boolean(row.catalog_enabled), requests: Boolean(row.requests_enabled) };
+}
+
+export function ensureFamilySource(db: Database): void {
+  db.prepare("INSERT OR IGNORE INTO sources (id, kind, label, created_at) VALUES (?, 'upload', 'Family shelf', ?)")
+    .run(FAMILY_SOURCE, nowIso());
+}
+
+export function saveManagedReader(db: Database, userId: string, policy: ManagedReader): void {
+  ensureFamilySource(db);
+  db.prepare(`INSERT INTO managed_readers (user_id, profile, library_enabled, catalog_enabled, requests_enabled, max_age)
+    VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT (user_id) DO UPDATE SET
+    max_age = CASE WHEN managed_readers.profile = excluded.profile THEN managed_readers.max_age ELSE excluded.max_age END,
+    profile = excluded.profile, library_enabled = excluded.library_enabled, catalog_enabled = excluded.catalog_enabled,
+    requests_enabled = excluded.requests_enabled`)
+    .run(userId, policy.profile, Number(policy.library), Number(policy.catalog), Number(policy.requests), defaultRatingAge(policy.profile));
+}
+
+function allowedSources(db: Database, user: Pick<User, "id" | "role">, managed: ManagedReader | undefined): Visible {
+  if (managed && !managed.library) return new Set();
   const rows = db.prepare(`
-    SELECT id FROM sources WHERE owner_user_id = ?
-      OR (owner_user_id IS NULL AND (? OR id IN (SELECT source_id FROM source_grants WHERE user_id = ?)))
-  `).all(user.id, user.role === "admin" ? 1 : 0, user.id) as Array<{ id: string }>;
-  return new Set(rows.map((row) => row.id));
+    SELECT s.id FROM sources s WHERE (s.owner_user_id = ?
+      OR (s.owner_user_id IS NULL AND (? OR s.id IN (SELECT source_id FROM source_grants WHERE user_id = ?))))
+      AND (substr(s.id, 1, ?) <> ? OR EXISTS (
+        SELECT 1 FROM book_requests r WHERE r.delivery_source_id = s.id AND r.reader_id = ? AND r.status = 'available'
+      ))
+  `).all(user.id, user.role === "admin" ? 1 : 0, user.id, DELIVERY_SOURCE_PREFIX.length, DELIVERY_SOURCE_PREFIX, user.id) as Array<{ id: string }>;
+  return new Set(rows.map(({ id }) => id).filter((id) => !managed || id === FAMILY_SOURCE || id.startsWith(DELIVERY_SOURCE_PREFIX)));
+}
+
+export function visibleSources(db: Database, user: Pick<User, "id" | "role">): Visible {
+  return allowedSources(db, user, managedReader(db, user.id));
 }
 
 export function readerOf(db: Database, user: Pick<User, "id" | "role">): Reader {
-  return { id: user.id, sources: visibleSources(db, user) };
+  const managed = managedReader(db, user.id);
+  return { id: user.id, sources: allowedSources(db, user, managed),
+    ...(managed ? { managed, ratedBooks: ratedBookIds(db, user.id, FAMILY_SOURCE) } : {}),
+    ...(user.role === "admin" ? { admin: true } : {}) };
 }
 
 export function canSee(visible: Visible, sourceId: string): boolean {
   return visible === "all" || visible.has(sourceId);
+}
+
+export function canSeeBook(reader: Reader, bookId: string, sourceId: string): boolean {
+  return canSee(reader.sources, sourceId) && (!reader.managed || reader.ratedBooks?.has(bookId) === true);
 }
 
 // ---- The single-reader data -------------------------------------------------
@@ -232,6 +270,7 @@ export function designateLegacyOwner(db: Database, configured: string | undefine
     const subject = wanted.toLowerCase();
     const user =
       findByIdentity(db, "proxy", subject) ?? createUser(db, { provider: "proxy", subject, username: wanted }, "admin", now.toISOString());
+    if (managedReader(db, user.id)) return { status: "conflict", userId: user.id, configured: wanted };
     db.prepare("UPDATE users SET role = 'admin', updated_at = ? WHERE id = ?").run(now.toISOString(), user.id);
     setState(db, LEGACY_OWNER_KEY, user.id);
     return { status: "designated", userId: user.id, moved: moveLegacyRows(db, user.id) };
@@ -272,6 +311,7 @@ export function revokeSource(db: Database, userId: string, sourceId: string): bo
 }
 
 export function setRole(db: Database, userId: string, role: Role): void {
+  if (role === "admin" && managedReader(db, userId)) throw new Error("Remove the managed profile before making this reader an administrator.");
   db.prepare("UPDATE users SET role = ?, updated_at = ? WHERE id = ?").run(role, nowIso(), userId);
 }
 

@@ -7,8 +7,11 @@
 // around the menu is the live preview. A tap outside or Escape closes it.
 
 import { useState } from "react";
-import { ChevronDown } from "lucide-react";
-import { FONTS, MARGINS, SPACINGS, TEXT_SIZE, THEMES, fontOf, type ReaderSettings, type ReadingTheme } from "@/lib/reader/settings.ts";
+import { ChevronDown, X } from "lucide-react";
+import {
+  CONTRASTS, FONTS, LINE_SPACING, MARGINS, MAX_TEXT_SOFTNESS, READING_WEIGHTS, SPACINGS, TEXT_SIZE, THEMES,
+  fontOf, readingContrast, readingLineHeight, supportsSoftContrast, type ReaderSettings, type ReadingTheme,
+} from "@/lib/reader/settings.ts";
 import { Sheet } from "./sheet.tsx";
 
 const SPACING_ICON: Record<string, string> = {
@@ -32,7 +35,7 @@ function Segments<T extends string>({
 }: {
   label: string;
   options: ReadonlyArray<{ id: T; label: string }>;
-  value: T;
+  value: T | undefined;
   onPick: (id: T) => void;
   render: (option: { id: T; label: string }) => React.ReactNode;
 }) {
@@ -73,7 +76,7 @@ export function DisplayMenu({
   onClose,
 }: {
   settings: ReaderSettings;
-  /** The theme showing now (the app's light or dark, unless Sepia or Black is chosen). */
+  /** The palette showing in the open book. */
   theme: ReadingTheme;
   onChange: (patch: Partial<ReaderSettings>) => void;
   /** Light and Dark are the app's own setting, shared with the library's button. */
@@ -81,8 +84,24 @@ export function DisplayMenu({
   onClose: () => void;
 }) {
   const [more, setMore] = useState(false);
+  const contrast = readingContrast(settings, theme);
+  const contrasts = supportsSoftContrast(theme) ? CONTRASTS : CONTRASTS.filter((option) => option.id !== "soft");
+  const lineHeight = readingLineHeight(settings.spacing);
+  const textSoftness = settings.textSoftness;
+
+  const adjustLineSpacing = (direction: -1 | 1) => {
+    const next = Number((lineHeight + direction * LINE_SPACING.step).toFixed(2));
+    onChange({ spacing: Math.min(LINE_SPACING.max, Math.max(LINE_SPACING.min, next)) });
+  };
+
   return (
     <Sheet label="Display settings" onClose={onClose} variant="menu" className="fl-display-menu">
+      <div className="fl-drop-heading">
+        <h2>Display</h2>
+        <button type="button" className="fl-icon-button" aria-label="Close display settings" onClick={onClose}>
+          <X size={18} strokeWidth={1.75} aria-hidden />
+        </button>
+      </div>
       <div className="fl-drop-row">
         <span>Text size</span>
         <div className="fl-stepper">
@@ -108,7 +127,7 @@ export function DisplayMenu({
         </div>
       </div>
 
-      <div className="fl-drop-row">
+      <div className="fl-drop-field">
         <span>Theme</span>
         <div className="fl-theme-dots" role="group" aria-label="Theme">
           {THEMES.map((option) => (
@@ -120,15 +139,30 @@ export function DisplayMenu({
               title={option.label}
               onClick={() => onTheme(option.id)}
             >
-              <span className="fl-theme-dot" data-reading-theme={option.id} data-contrast={settings.high ? "high" : undefined}>
+              <span
+                className="fl-theme-dot"
+                data-reading-theme={option.id}
+                data-contrast={readingContrast(settings, option.id)}
+                aria-hidden
+              >
                 A
               </span>
+              <span>{option.label}</span>
             </button>
           ))}
         </div>
       </div>
 
-      <Switch label="High contrast" checked={settings.high} onToggle={() => onChange({ high: !settings.high })} />
+      <div className="fl-drop-row">
+        <span>Contrast</span>
+        <Segments
+          label="Contrast"
+          options={contrasts}
+          value={contrast}
+          onPick={(contrast) => onChange({ contrast, textSoftness: 0 })}
+          render={(option) => option.label}
+        />
+      </div>
 
       <div className="fl-drop-row">
         <span>View</span>
@@ -172,12 +206,25 @@ export function DisplayMenu({
             </div>
           </div>
 
+          {fontOf(settings).variableWeight ? (
+            <div className="fl-drop-row">
+              <span>Text weight</span>
+              <Segments
+                label="Text weight"
+                options={READING_WEIGHTS}
+                value={settings.weight}
+                onPick={(weight) => onChange({ weight })}
+                render={(option) => option.label}
+              />
+            </div>
+          ) : null}
+
           <div className="fl-drop-row">
             <span>Line spacing</span>
             <Segments
               label="Line spacing"
               options={SPACINGS}
-              value={settings.spacing}
+              value={SPACINGS.find((preset) => preset.line === lineHeight)?.id}
               onPick={(spacing) => onChange({ spacing })}
               render={(option) => (
                 <>
@@ -186,6 +233,45 @@ export function DisplayMenu({
                 </>
               )}
             />
+          </div>
+
+          <div className="fl-drop-row">
+            <span>Fine spacing</span>
+            <div className="fl-stepper" role="group" aria-label="Fine line spacing">
+              <button type="button" aria-label="Decrease line spacing" disabled={lineHeight <= LINE_SPACING.min} onClick={() => adjustLineSpacing(-1)}>
+                −
+              </button>
+              <output aria-label="Line height">{lineHeight.toFixed(2)}</output>
+              <button type="button" aria-label="Increase line spacing" disabled={lineHeight >= LINE_SPACING.max} onClick={() => adjustLineSpacing(1)}>
+                +
+              </button>
+            </div>
+          </div>
+
+          <div className="fl-drop-row">
+            <div>
+              <span>Text softness</span>{" "}
+              <button
+                type="button"
+                className="fl-text-button"
+                aria-label="Reset text softness"
+                aria-disabled={textSoftness === 0}
+                onClick={() => {
+                  if (textSoftness > 0) onChange({ textSoftness: 0 });
+                }}
+              >
+                Reset
+              </button>
+            </div>
+            <div className="fl-stepper" role="group" aria-label="Text softness">
+              <button type="button" aria-label="Less text softness" disabled={textSoftness === 0} onClick={() => onChange({ textSoftness: textSoftness - 1 })}>
+                −
+              </button>
+              <output aria-label="Text softness level">{textSoftness || "Off"}</output>
+              <button type="button" aria-label="More text softness" disabled={textSoftness === MAX_TEXT_SOFTNESS} onClick={() => onChange({ textSoftness: textSoftness + 1 })}>
+                +
+              </button>
+            </div>
           </div>
 
           <div className="fl-drop-row">
@@ -207,6 +293,7 @@ export function DisplayMenu({
           <Switch label="Justify text" checked={settings.justify} onToggle={() => onChange({ justify: !settings.justify })} />
         </>
       ) : null}
+      <button type="button" className="fl-sheet-done" onClick={onClose}>Close</button>
     </Sheet>
   );
 }

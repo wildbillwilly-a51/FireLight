@@ -22,7 +22,7 @@ export type SignedIn = { user: User; reader: Reader };
  * for, and it must be the signed-in one: a page that was opened for another
  * reader, or an app version from before readers existed, gets nothing.
  */
-export function signedIn(request: Request, options: { bind: boolean }): SignedIn | Response {
+export function signedIn(request: Request, options: { bind: boolean; claimed?: string }): SignedIn | Response {
   const local = localAuthEnabled();
   const identity = local ? null : decodeIdentity(request.headers.get(IDENTITY_HEADER));
   const token = local ? localCookie(request) : null;
@@ -30,7 +30,7 @@ export function signedIn(request: Request, options: { bind: boolean }): SignedIn
   if (!user) return problem(401, "Sign in to FireLight.", "signed_out");
   if (user.disabledAt) return problem(403, "This FireLight account is turned off.", "account_disabled");
   if (options.bind) {
-    const claimed = request.headers.get(ACCOUNT_HEADER);
+    const claimed = options.claimed ?? request.headers.get(ACCOUNT_HEADER);
     if (!claimed) return problem(428, "FireLight was updated. Reload it to continue.", "account_required");
     if (claimed !== user.id) return problem(409, "Someone else is signed in to FireLight in this browser.", "account_changed");
   }

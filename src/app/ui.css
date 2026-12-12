@@ -37,7 +37,8 @@
   line-height: 1.5;
 }
 
-.fl-gate .fl-primary {
+.fl-gate .fl-primary,
+.fl-book-end > a.fl-primary {
   display: inline-flex;
   align-items: center;
   text-decoration: none;
@@ -68,6 +69,150 @@ body:has(.fl-app) {
   padding: 0 env(safe-area-inset-right) 0 env(safe-area-inset-left);
   box-sizing: border-box;
 }
+
+/* Shared browsing destinations. The reader keeps its own full-height shell. */
+.fl-app-position { display: contents; }
+.fl-app-position,
+.fl-browse-shell,
+.fl-browse-library {
+  --fl-browse-inset: max(0px, env(safe-area-inset-bottom) - var(--fl-vp-gap, 0px));
+  --fl-browse-height: calc(52px + var(--fl-browse-inset));
+}
+.fl-browse-shell,
+.fl-browse-library {
+  position: relative;
+}
+.fl-browse-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+  max-width: 1480px;
+  margin: 0 auto;
+}
+.fl-browse-shell > .fl-app {
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+.fl-browse-library .fl-status { padding-bottom: 10px; }
+.fl-browse-bar {
+  flex: 0 0 auto;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: var(--fl-browse-height);
+  padding-bottom: var(--fl-browse-inset);
+  padding-left: env(safe-area-inset-left);
+  padding-right: env(safe-area-inset-right);
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.fl-browse-bar button {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-height: var(--touch);
+  max-width: 108px;
+  padding: 0 2px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 16px;
+}
+.fl-browse-bar button[aria-current="page"] { color: var(--accent); font-weight: 650; }
+.fl-browse-library .fl-browse-bar { padding-inline: 0; }
+.fl-browse-bar[data-keyboard="true"] { display: none; }
+.fl-browse-bar button[aria-expanded="true"] { color: var(--text); }
+.fl-sheet.fl-browse-options {
+  left: auto;
+  right: max(8px, env(safe-area-inset-right));
+  bottom: calc(var(--fl-browse-height) + 6px);
+  width: min(340px, calc(100% - 16px));
+  max-height: min(70dvh, calc(100dvh - var(--fl-browse-height) - 18px));
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-panel);
+}
+.fl-browse-options .fl-sheet-grip { display: none; }
+.fl-browse-options .fl-menu {
+  position: static;
+  max-height: none;
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+}
+@media (min-width: 720px) {
+  .fl-sheet.fl-browse-options { right: calc(50% - 216px); }
+}
+@media (pointer: coarse) {
+  .fl-browse-options .fl-menu > button { min-height: var(--touch); }
+}
+
+/* My Reads uses the same cover scale and list rhythm as Library. */
+.fl-my-reads-filters { flex-wrap: wrap; }
+.fl-my-reads-tools { display: flex; align-items: center; gap: 4px; margin-inline-start: auto; }
+.fl-my-reads-tools button { display: inline-flex; align-items: center; min-height: var(--touch); gap: 5px; }
+@media (width < 390px) {
+  .fl-my-reads-filters { gap: 4px; }
+  .fl-my-reads-filters .fl-chip { padding-inline: 8px; }
+}
+.fl-my-reads-list { padding-top: 4px; }
+.fl-my-read-row {
+  min-height: 64px;
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.fl-my-read-title { display: grid; gap: 3px; min-height: var(--touch); padding: 0; border: 0; background: none; text-align: left; overflow-wrap: anywhere; }
+.fl-my-read-actions { display: flex; flex-direction: column; align-items: flex-end; }
+.fl-my-read-actions button, .fl-my-reads-controls button, .fl-my-reads-heading button { min-height: var(--touch); }
+.fl-my-reads-heading { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.fl-my-reads-heading h2 { font-size: 18px; font-weight: 650; overflow-wrap: anywhere; }
+.fl-my-reads-controls { display: flex; flex-wrap: wrap; gap: 6px 12px; }
+.fl-my-reads-history { padding: 10px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.fl-my-reads-history > span { margin-inline-start: 8px; color: var(--accent); }
+.fl-my-reads-history p { margin-top: 6px; white-space: pre-wrap; }
+.fl-my-reads-form { max-height: min(78dvh, var(--fl-sheet-visible-height, 78dvh)); bottom: auto; top: calc(var(--fl-sheet-visible-top, 0px) + max(0px, var(--fl-sheet-visible-height, 100dvh) - min(78dvh, var(--fl-sheet-visible-height, 78dvh)))); }
+.fl-my-reads-form form { display: grid; gap: 10px; }
+.fl-my-reads-form label { display: grid; gap: 4px; font-size: 13px; font-weight: 600; }
+.fl-my-reads-form label span { color: var(--muted); font-weight: 400; }
+.fl-my-reads-form :is(input, select, textarea) {
+  width: 100%;
+  min-width: 0;
+  min-height: var(--touch);
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--field);
+  color: var(--text);
+  font: inherit;
+  font-size: 16px;
+}
+.fl-read-lookup { display: grid; gap: 4px; }
+.fl-read-matches, .fl-reading-year-books { list-style: none; margin: 0; padding: 0; }
+.fl-read-matches .fl-my-read-title { min-height: var(--touch); width: 100%; padding: 6px 8px; border-bottom: 1px solid var(--line); }
+.fl-read-matches .fl-my-read-title:hover { background: color-mix(in srgb, var(--text) 8%, transparent); }
+.fl-reading-goal { margin-block: 6px; }
+.fl-my-reads-error { color: var(--text); font-size: 13px; }
+@media (max-width: 400px) {
+  .fl-my-read-row { gap: 8px; }
+  .fl-my-read-actions button { max-width: 78px; }
+}
+@media (pointer: coarse) {
+  .fl-my-reads-filters .fl-primary,
+  .fl-my-reads-form .fl-primary { min-height: var(--touch); }
+}
+
 
 button {
   font: inherit;
@@ -147,6 +292,54 @@ button {
   gap: 6px;
 }
 
+.fl-browse-header-row { gap: 4px; }
+.fl-format-anchor { flex: none; }
+.fl-format-switch {
+  display: inline-flex;
+  align-items: center;
+  height: var(--touch);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--field);
+}
+.fl-format-switch button {
+  height: 100%;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+}
+.fl-format-label {
+  width: 88px;
+  padding: 0 8px;
+  text-align: left;
+  font-size: 13px;
+  font-weight: 600;
+}
+.fl-format-switch .fl-format-arrow {
+  display: grid;
+  place-items: center;
+  width: var(--touch);
+  padding: 0;
+  border-left: 1px solid var(--line);
+}
+.fl-format-switch button:hover,
+.fl-format-switch [aria-expanded="true"] { color: var(--accent); }
+.fl-format-anchor .fl-sort-menu { left: 0; right: auto; }
+
+.fl-browse-search-form {
+  flex: 0 1 340px;
+  min-width: 0;
+  display: flex;
+}
+.fl-browse-search-form .fl-search { flex: 1 1 auto; }
+
+.fl-browse-header-row .fl-search { container-type: inline-size; }
+.fl-browse-header-row .fl-search:not(:has(.fl-search-clear)) input { padding-inline-end: 8px; }
+@container (width < 128px) {
+  .fl-browse-header-row .fl-search:has(.fl-search-clear) .fl-search-icon { display: none; }
+  .fl-browse-header-row .fl-search:has(.fl-search-clear) input { padding-inline-start: 8px; }
+}
+
 .fl-top-row h1 {
   margin: 0 4px 0 0;
   font-size: 24px;
@@ -169,7 +362,7 @@ button {
   overflow-wrap: anywhere;
 }
 
-/* Search beside "Library": it takes what the row can spare, up to 340 px. */
+/* Search takes what the row can spare, up to 340 px. */
 .fl-search {
   position: relative;
   flex: 0 1 340px;
@@ -360,6 +553,7 @@ button {
   overflow-y: auto;
   overscroll-behavior-y: contain;
   padding: 16px;
+  padding-bottom: calc(16px + var(--fl-audio-dock-space, 0px));
   display: flex;
   flex-direction: column;
   gap: 20px;
@@ -372,7 +566,7 @@ button {
   white-space: nowrap;
 }
 
-.fl-discover-search,
+.fl-discover-search-options,
 .fl-discover-actions,
 .fl-discover-section-head {
   display: flex;
@@ -389,14 +583,16 @@ button {
   white-space: nowrap;
 }
 
-.fl-discover-search-kind {
-  position: relative;
-  flex: none;
-  width: 104px;
+.fl-discover-nav-row,
+.fl-discover-search-options {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
 }
 
-.fl-discover-search[data-kind="prompt"] .fl-discover-search-kind {
-  width: 168px;
+.fl-discover-search-kind {
+  position: relative;
+  flex: 0 1 168px;
 }
 
 .fl-discover-search-kind select {
@@ -421,21 +617,7 @@ button {
   pointer-events: none;
 }
 
-@media (width < 420px) {
-  .fl-discover-search[data-kind="prompt"] {
-    flex-wrap: wrap;
-  }
-
-  .fl-discover-search[data-kind="prompt"] .fl-search {
-    flex-basis: 100%;
-  }
-}
-
-.fl-discover-search .fl-search input {
-  padding-right: 8px;
-}
-
-.fl-discover-search .fl-primary:disabled,
+.fl-discover-search-options .fl-primary:disabled,
 .fl-discover-actions .fl-primary:disabled {
   opacity: 0.55;
   cursor: default;
@@ -588,6 +770,33 @@ button {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
 }
 
+.fl-reader-settings {
+  width: 100%;
+  gap: 16px;
+  overflow-wrap: anywhere;
+}
+
+.fl-reader-settings h2 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 650;
+}
+
+.fl-reader-settings h3,
+.fl-reader-settings legend {
+  font-weight: 650;
+}
+
+.fl-reader-entry {
+  min-width: 0;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.fl-reader-settings fieldset {
+  min-width: 0;
+}
+
 @media (min-width: 1024px) {
   .fl-discover-sidebar {
     display: flex;
@@ -610,7 +819,7 @@ button {
     font-weight: 650;
   }
 
-  .fl-discover-compact {
+  .fl-discover-nav-row {
     display: none;
   }
 
@@ -1162,6 +1371,17 @@ button {
   color: var(--accent);
 }
 
+.fl-sync-recovery {
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+  padding-block: 10px;
+  flex-shrink: 0;
+}
+
+.fl-sync-recovery a {
+  white-space: nowrap;
+}
+
 /* ---- Reader ------------------------------------------------------------ */
 
 .fl-reader {
@@ -1214,6 +1434,138 @@ button {
   font-weight: 600;
 }
 
+.fl-reader-top-text > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fl-library-audio-icon,
+.fl-audio-cover {
+  display: grid;
+  place-items: center;
+  background: var(--cloth-1);
+  color: var(--cloth-ink);
+}
+
+.fl-audio-reader[hidden] { display: none; }
+
+.fl-audio-dock {
+  position: fixed;
+  inset-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right));
+  bottom: calc(var(--fl-browse-height) + 6px);
+  z-index: 11;
+  max-width: 400px;
+  margin-inline: auto;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  box-shadow: var(--elev-1);
+}
+.fl-audio-dock-title {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--touch);
+  display: block;
+  text-align: start;
+  font-size: 14px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-audio-dock]:has(.fl-browse-bar[data-keyboard]) .fl-audio-dock { display: none; }
+[data-audio-dock]:not(:has(.fl-browse-bar[data-keyboard])) :is(.fl-browse-shell, .fl-browse-library) .fl-scroll {
+  --fl-audio-dock-space: 52px;
+}
+
+.fl-audio-reader {
+  --read-bg: var(--background);
+  --read-text: var(--text);
+}
+
+.fl-audio-panel {
+  width: min(100% - 32px, 400px);
+  margin: calc(78px + env(safe-area-inset-top)) auto max(24px, env(safe-area-inset-bottom));
+  text-align: center;
+}
+
+.fl-audio-cover {
+  width: 112px;
+  height: 148px;
+  margin-inline: auto;
+}
+
+.fl-audio-panel h1 {
+  margin: 12px 0 4px;
+  font: 600 24px/1.3 var(--font-prose);
+}
+
+.fl-audio-controls {
+  border-block: 1px solid var(--line);
+  margin-block: 16px;
+  padding-block: 10px;
+}
+
+.fl-audio-field,
+.fl-audio-times {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.fl-audio-field + .fl-audio-field { margin-top: 8px; }
+
+.fl-audio-field select {
+  min-width: 0;
+  max-width: 75%;
+  min-height: var(--touch);
+  padding-inline: 8px;
+  background: var(--field);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  font-size: 16px;
+}
+
+.fl-audio-controls input[type="range"] {
+  width: 100%;
+  height: var(--touch);
+  accent-color: var(--accent);
+}
+
+.fl-audio-times {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+
+.fl-audio-transport {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-block: 12px;
+}
+
+.fl-audio-jump { min-width: var(--touch); justify-content: center; }
+
+.fl-audio-transport .fl-primary {
+  min-height: var(--touch);
+  min-width: 96px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+
+.fl-audio-panel .fl-text-button {
+  min-height: var(--touch);
+}
+
 .fl-reader-scroll {
   flex-grow: 1;
   overflow-y: auto;
@@ -1223,12 +1575,30 @@ button {
   position: relative;
 }
 
+/* Keyboard entry to the controls leaves the text and touch gestures clear. */
+.fl-scroll-controls {
+  position: fixed;
+  z-index: 9;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  background: var(--panel);
+  color: var(--text);
+}
+
+.fl-scroll-controls:not(:focus-visible) {
+  clip-path: inset(50%);
+  pointer-events: none;
+}
+
 .fl-prose {
   max-width: 36em;
   margin: 0 auto;
   padding: calc(40px + env(safe-area-inset-top)) var(--read-margin) 140px;
   font-family: var(--font-prose);
   font-size: var(--read-size);
+  font-weight: var(--read-weight, 400);
+  color: var(--read-prose-text, var(--read-text));
   line-height: var(--read-leading);
   text-align: var(--read-align, justify);
   hyphens: auto;
@@ -1352,24 +1722,23 @@ button {
   text-align: center;
 }
 
-/* One footer for both modes: Library, the mode switch and the place. A tap on
-   it (or in the middle of the page) opens the position panel above it.
+/* One footer for both modes, over the text so revealing it never reflows it.
    Bottom spacing, here and in the other bottom bars: the designed space above
    the bottom of the screen, less any strip an iPhone Home Screen app loses
    below the page (--fl-vp-gap, set by src/lib/home-screen-gap.ts; 0 elsewhere),
    so that strip and the home-bar inset are not counted twice. */
 .fl-reader-bottom {
-  position: relative;
+  position: absolute;
+  inset: auto 0 0;
   z-index: 10;
-  flex-shrink: 0;
   padding: 10px 16px max(0px, 14px + env(safe-area-inset-bottom) - var(--fl-vp-gap, 0px));
-  background: var(--read-bg);
+  background: var(--panel);
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
-  border-top: 1px solid color-mix(in srgb, var(--read-text) 14%, transparent);
+  border-top: 1px solid var(--line);
   font-size: 12px;
-  color: color-mix(in srgb, var(--read-text) 70%, transparent);
+  color: var(--muted);
 }
 
 .fl-reader-bottom-row {
@@ -1382,7 +1751,7 @@ button {
 /* One page or two (wide landscape screens, page mode). */
 .fl-spread-toggle {
   display: inline-flex;
-  border: 1px solid color-mix(in srgb, var(--read-text) 18%, transparent);
+  border: 1px solid var(--line);
   border-radius: var(--radius);
   overflow: hidden;
   flex-shrink: 0;
@@ -1401,24 +1770,19 @@ button {
 }
 
 .fl-spread-toggle button + button {
-  border-left: 1px solid color-mix(in srgb, var(--read-text) 18%, transparent);
+  border-left: 1px solid var(--line);
 }
 
 .fl-spread-toggle button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--read-text) 12%, transparent);
-  color: var(--read-text);
+  background: color-mix(in srgb, var(--text) 12%, var(--panel));
+  color: var(--text);
   font-weight: 600;
 }
 
 .fl-reader-bottom-place {
   flex-shrink: 1;
   min-width: 0;
-  min-height: 32px;
-  padding: 0 0 0 6px;
-  border: 0;
-  background: transparent;
-  color: inherit;
-  font-size: 12px;
+  padding-left: 6px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1448,6 +1812,17 @@ button {
   min-height: 16px;
   font-size: 12px;
   color: var(--muted);
+}
+
+.fl-position-row > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fl-position-row > span + span {
+  flex-shrink: 0;
 }
 
 /* The slider takes the whole gesture: no scrolling, swiping or text selection. */
@@ -1503,7 +1878,8 @@ button {
 
 .fl-slider-pop {
   position: absolute;
-  bottom: calc(100% + 6px);
+  /* Clear the chapter label above the track while the thumb is moving. */
+  bottom: calc(100% + 32px);
   transform: translateX(-50%);
   max-width: min(260px, 80vw);
   padding: 8px 12px;
@@ -1526,13 +1902,6 @@ button {
   color: var(--text);
   font-size: 14px;
   font-weight: 600;
-}
-
-.fl-slider-pop-name {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  color: var(--text);
 }
 
 /* ---- Reader controls (both modes) -------------------------------------- */
@@ -1559,8 +1928,7 @@ button {
 .fl-page-frame {
   position: absolute;
   top: calc(52px + env(safe-area-inset-top));
-  /* The footer sits below the pages, in the reader's flow. */
-  bottom: 14px;
+  bottom: max(14px, 14px + env(safe-area-inset-bottom) - var(--fl-vp-gap, 0px));
   left: 0;
   right: 0;
   margin: 0 auto;
@@ -1596,6 +1964,12 @@ button {
   margin: 0;
   padding: 0;
   will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fl-prose.fl-page-track {
+    --read-turn-duration: 0ms;
+  }
 }
 
 .fl-page-pending {
@@ -1870,6 +2244,16 @@ button {
   cursor: pointer;
 }
 
+.fl-find-results .fl-find-job {
+  display: flex;
+  cursor: default;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 8px;
+}
+.fl-find-job button { min-height: var(--touch); flex-shrink: 0; }
+
 .fl-find-release-text {
   display: grid;
   gap: 2px;
@@ -1999,6 +2383,14 @@ button {
   left: 21px;
 }
 
+.fl-reader .fl-switch::after {
+  background: var(--muted);
+}
+
+.fl-reader .fl-switch-row[aria-checked="true"] .fl-switch::after {
+  background: var(--on-accent);
+}
+
 .fl-visually-hidden {
   position: absolute;
   width: 1px;
@@ -2019,6 +2411,7 @@ button {
   max-height: calc(100dvh - env(safe-area-inset-top) - 74px);
   box-sizing: border-box;
   overflow-y: auto;
+  scroll-padding-top: calc(var(--touch) + 1px);
   overscroll-behavior: contain;
   padding: 6px 14px 10px;
   display: flex;
@@ -2053,6 +2446,11 @@ button {
   min-height: 32px;
   min-width: 40px;
   padding: 0 10px;
+}
+
+.fl-display-menu .fl-text-button[aria-disabled="true"] {
+  color: var(--muted);
+  cursor: default;
 }
 
 .fl-stepper {
@@ -2092,20 +2490,46 @@ button {
   font-size: 20px;
 }
 
-.fl-theme-dots {
+.fl-drop-heading {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--panel);
   display: flex;
-  gap: 2px;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--touch);
+  border-bottom: 1px solid var(--line);
+}
+
+.fl-drop-heading h2 {
+  margin: 0;
+  font: inherit;
+  font-weight: 600;
+}
+
+.fl-drop-heading .fl-icon-button {
+  margin-right: -8px;
+}
+
+.fl-theme-dots {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 
 .fl-theme-dots button {
-  width: 36px;
-  height: var(--touch);
-  padding: 0;
+  min-height: 52px;
+  padding: 2px 0 0;
   border: 0;
+  border-radius: var(--radius);
   background: transparent;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 6px;
+  font-size: 11px;
+  line-height: 1.2;
 }
 
 .fl-theme-dot {
@@ -2574,6 +2998,7 @@ button {
 }
 
 .fl-organize-fields input,
+.fl-organize-fields select,
 .fl-explore-fields input:not([type="checkbox"], [type="radio"]),
 .fl-explore-fields select,
 .fl-organize-position {

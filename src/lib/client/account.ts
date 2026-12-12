@@ -17,14 +17,18 @@
 // that still knows the browser does not sign FireLight in again by itself.
 
 import { closeDatabaseForGood, deleteDatabase, openReaderDatabase } from "./idb.ts";
+import { purgeAudioFiles } from "./audiobook-files.ts";
+import type { ManagedReader } from "../accounts/reader-profile.ts";
 
 export type Account = {
   id: string;
   username: string;
   displayName: string | null;
   role: "admin" | "reader";
+  managed?: ManagedReader | null;
   /** Optional for account data saved by older offline versions. */
   findBooks?: boolean;
+  audiobookDownloads?: boolean;
   discover?: boolean;
   bookSuggestions?: boolean;
   localSignIn?: boolean;
@@ -93,6 +97,12 @@ export function updateConnections(features: Pick<Account, "discover" | "findBook
   frozen.bookSuggestions = Boolean(frozen.findBooks && frozen.discover);
   writeStored(frozen);
   return frozen;
+}
+
+export function updateManagedPolicy(managed: ManagedReader | null): void {
+  if (!frozen || invalid || JSON.stringify(frozen.managed) === JSON.stringify(managed)) return;
+  frozen = { ...frozen, managed };
+  writeStored(frozen);
 }
 
 /** True once this page has stopped for good (the reader changed or signed out). */
@@ -333,6 +343,7 @@ async function settleSignOut(): Promise<Boot | null> {
       return null;
     }
     try {
+      await purgeAudioFiles(signOut.id);
       await deleteDatabase(signOut.db);
     } catch {
       return { kind: "signed-out", incomplete: true };
@@ -343,12 +354,18 @@ async function settleSignOut(): Promise<Boot | null> {
     return { kind: "signed-out" };
   }
   try {
+    await purgeAudioFiles(signOut.id);
     await deleteDatabase(signOut.db, 1000);
   } catch {
     return { kind: "signed-out", incomplete: true };
   }
   await revokeSignedOutSession(signOut);
   return { kind: "signed-out" };
+}
+
+/** Full navigation so the sign-in can bypass the cached offline shell. */
+export function signInHref(bookId?: string): string {
+  return bookId ? `/?book=${encodeURIComponent(bookId)}&sign-in=1` : "/?sign-in=1";
 }
 
 /** An explicit local sign-in must never reopen the last reader's session. */
@@ -373,13 +390,13 @@ export async function resolveAccount(): Promise<Boot> {
   const late = await settleSignOut();
   if (late) return late;
   if (response === "unreachable" || response.status >= 500) {
-    if (!stored) return { kind: "offline" };
+    if (!stored || stored.managed) return { kind: "offline" };
     freeze(stored);
     return { kind: "ready", account: stored, expired: false, offline: true };
   }
   // The sign-in portal answers a lapsed sign-in with a redirect to its page.
   if (response.type === "opaqueredirect" || response.status === 401) {
-    if (!stored) return { kind: "sign-in" };
+    if (!stored || stored.managed) return { kind: "sign-in" };
     freeze(stored);
     return { kind: "ready", account: stored, expired: true, offline: false };
   }
@@ -393,7 +410,7 @@ export async function resolveAccount(): Promise<Boot> {
   const account = (await response.json().catch(() => null)) as Account | null;
   if (readSignOut()) return (await settleSignOut()) ?? { kind: "signed-out" };
   if (!response.ok || !account || typeof account.id !== "string") {
-    if (!stored) return { kind: "offline" };
+    if (!stored || stored.managed) return { kind: "offline" };
     freeze(stored);
     return { kind: "ready", account: stored, expired: false, offline: true };
   }
@@ -455,6 +472,7 @@ export async function completeSignOut(account: Account): Promise<void> {
     writeStored(null);
     writeSignOut({ ...record, state: "signed-out" });
   };
+  await purgeAudioFiles(account.id);
   await deleteDatabase(databaseNameFor(account), 4000, finish);
   finish();
   await revokeSignedOutSession(record);

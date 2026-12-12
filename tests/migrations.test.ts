@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { copyFileSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdtempSync, readdirSync, rmSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -64,7 +65,7 @@ test("edition scoping keeps an imported book, file and cover linked during upgra
     `).run(edition, stamp, stamp);
     db.prepare("INSERT INTO edition_covers (edition_id, sha256, jpeg) VALUES (?, 'cover-hash', X'12')").run(edition);
 
-    assert.deepEqual(migrate(db, MIGRATIONS), ["0010_book_destinations.sql", "0011_managed_uploads.sql", "0012_book_downloads.sql", "0013_managed_linked_books.sql", "0016_managed_book_withdrawal.sql"]);
+    assert.deepEqual(migrate(db, MIGRATIONS), ["0010_book_destinations.sql", "0011_managed_uploads.sql", "0012_book_downloads.sql", "0013_managed_linked_books.sql", "0014_managed_readers.sql", "0015_content_ratings.sql", "0016_managed_book_withdrawal.sql", "0017_discover_book_requests.sql", "0018_request_destinations.sql", "0019_my_reads.sql", "0020_audiobook_positions.sql", "0021_audiobook_downloads.sql", "0022_my_reads_planning.sql"]);
     const kept = db.prepare(`
       SELECT e.id, e.source_id, f.path, c.sha256 FROM editions e
       JOIN book_files f ON f.edition_id = e.id JOIN edition_covers c ON c.edition_id = e.id
@@ -87,7 +88,7 @@ test("0002 upgrades a populated database without losing places, bookmarks or the
     (table) => (db.prepare(`SELECT count(*) AS n FROM ${table}`).get() as { n: number }).n,
   );
   const before = counts();
-  assert.deepEqual(migrate(db, MIGRATIONS), ["0002_book_files.sql", "0003_retry_failed_books.sql", "0004_accounts.sql", "0005_library_management.sql", "0006_edition_covers.sql", "0007_collections.sql", "0008_discover_saved.sql", "0009_local_accounts.sql", "0010_book_destinations.sql", "0011_managed_uploads.sql", "0012_book_downloads.sql", "0013_managed_linked_books.sql", "0016_managed_book_withdrawal.sql"]);
+  assert.deepEqual(migrate(db, MIGRATIONS), ["0002_book_files.sql", "0003_retry_failed_books.sql", "0004_accounts.sql", "0005_library_management.sql", "0006_edition_covers.sql", "0007_collections.sql", "0008_discover_saved.sql", "0009_local_accounts.sql", "0010_book_destinations.sql", "0011_managed_uploads.sql", "0012_book_downloads.sql", "0013_managed_linked_books.sql", "0014_managed_readers.sql", "0015_content_ratings.sql", "0016_managed_book_withdrawal.sql", "0017_discover_book_requests.sql", "0018_request_destinations.sql", "0019_my_reads.sql", "0020_audiobook_positions.sql", "0021_audiobook_downloads.sql", "0022_my_reads_planning.sql"]);
   assert.deepEqual(counts(), before);
   assert.equal((db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys, 1);
   assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
@@ -119,4 +120,75 @@ test("a rebuild migration that would break references rolls back and leaves fore
   assert.equal((db.prepare("PRAGMA foreign_keys").get() as { foreign_keys: number }).foreign_keys, 1);
   assert.equal(db.prepare("SELECT name FROM sqlite_master WHERE name = 'x'").get(), undefined);
   db.close();
+});
+
+test("household and withdrawal upgrades preserve data in either release order", async (t) => {
+  const household = ["0014_managed_readers.sql", "0015_content_ratings.sql"];
+  const withdrawal = "0016_managed_book_withdrawal.sql";
+  const all = readdirSync(MIGRATIONS).filter((name) => name.endsWith(".sql"));
+  const schemas: string[] = [];
+
+  for (const alreadyApplied of [household, [withdrawal]]) {
+    const dir = mkdtempSync(path.join(tmpdir(), "firelight-upgrade-"));
+    const missing = [...household, withdrawal, "0017_discover_book_requests.sql", "0018_request_destinations.sql", "0019_my_reads.sql", "0020_audiobook_positions.sql", "0021_audiobook_downloads.sql", "0022_my_reads_planning.sql"].filter((name) => !alreadyApplied.includes(name));
+    const names = all.filter((name) => !missing.includes(name));
+    for (const name of names) copyFileSync(path.join(MIGRATIONS, name), path.join(dir, name));
+    t.after(() => {
+      for (const name of names) unlinkSync(path.join(dir, name));
+      rmdirSync(dir);
+    });
+    const db = openDatabase(":memory:", dir);
+    try {
+      registerSource(db, { id: "fixture", kind: "fixture", label: "Sample library" });
+      await syncLibrary(db, "fixture", new FixtureSource());
+      const book = bookId("fixture", "fixture-lantern-road", "run-original");
+      const withdrawnAt = alreadyApplied.includes(withdrawal) ? "2026-11-30T18:00:00Z" : null;
+      if (withdrawnAt) db.prepare("UPDATE books SET withdrawn_at = ? WHERE id = ?").run(withdrawnAt, book);
+      else db.prepare("INSERT INTO content_ratings VALUES ('reviewed-edition', 14, 1)").run();
+
+      assert.deepEqual(migrate(db, MIGRATIONS), missing);
+      assert.equal(db.prepare("SELECT withdrawn_at FROM books WHERE id = ?").get(book)?.withdrawn_at, withdrawnAt);
+      assert.equal(db.prepare("SELECT minimum_age FROM content_ratings WHERE sha256 = 'reviewed-edition'").get()?.minimum_age,
+        withdrawnAt ? undefined : 14);
+      assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), []);
+      assert.deepEqual(migrate(db, MIGRATIONS), []);
+      schemas.push(JSON.stringify(db.prepare("SELECT name, sql FROM sqlite_schema ORDER BY name").all()));
+    } finally {
+      db.close();
+    }
+  }
+  assert.equal(schemas[0], schemas[1]);
+});
+
+
+test("My Reads planning keeps each reader's existing Discover saves", () => {
+  const db = new DatabaseSync(":memory:");
+  const previous = mkdtempSync(path.join(tmpdir(), "firelight-my-reads-migration-"));
+  try {
+    for (const file of readdirSync(MIGRATIONS).filter((file) => file.endsWith(".sql") && !file.startsWith("0022_"))) {
+      copyFileSync(path.join(MIGRATIONS, file), path.join(previous, file));
+    }
+    migrate(db, previous);
+    for (const reader of ["owner", "other"]) {
+      const at = "2026-12-10T00:00:00.000Z";
+      db.prepare("INSERT INTO users (id, username, created_at, updated_at, last_seen_at) VALUES (?, ?, ?, ?, ?)").run(reader, reader, at, at, at);
+      db.prepare("INSERT INTO discover_saved (user_id, hardcover_id, snapshot, saved_at) VALUES (?, ?, ?, ?)")
+        .run(reader, 21, JSON.stringify({ title: "Named book", author: "Ada Quill" }), at);
+    }
+    assert.deepEqual(migrate(db, MIGRATIONS), ["0022_my_reads_planning.sql"]);
+    const added = db.prepare("SELECT user_id, id, entry_json FROM my_reads_entries ORDER BY user_id").all();
+    assert.deepEqual(added.map((row) => row.user_id), ["other", "owner"]);
+    for (const row of added) {
+      const entry = JSON.parse(String(row.entry_json));
+      assert.equal(entry.id, row.id);
+      assert.equal(entry.catalogId, 21);
+      assert.deepEqual(entry.readings, []);
+      assert.equal(entry.title, "Named book");
+      assert.equal(entry.removed, false);
+    }
+    assert.equal(db.prepare("SELECT count(*) n FROM discover_saved").get()?.n, 2);
+  } finally {
+    db.close();
+    rmSync(previous, { recursive: true, force: true });
+  }
 });

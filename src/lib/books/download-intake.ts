@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, opendir, realpath } from "node:fs/promises";
 import path from "node:path";
+import { AUDIOBOOK_DOWNLOAD_MAX_BYTES } from "../audiobook-downloads.ts";
 import { BOOK_FORMATS, maxBytesFor } from "./contract.ts";
 
 export const DOWNLOAD_CATEGORY = "firelight";
@@ -35,19 +36,30 @@ function ignored(name: string): boolean {
   return name.startsWith(".") || /^_(?:UNPACK|FAILED)_/i.test(name);
 }
 
-export async function* intakeFolders(root: string): AsyncIterable<string> {
+export async function* intakeFolders(root: string, includeFailed = false): AsyncIterable<string> {
   const directory = await opendir(root);
   for await (const entry of directory) {
-    if (entry.isDirectory() && !ignored(entry.name)) yield entry.name;
+    if (entry.isDirectory() && (!ignored(entry.name) || (includeFailed && entry.name.startsWith("_FAILED_firelight-audio-")))) yield entry.name;
   }
 }
 
-export async function readyIntakeBooks(root: string, folder: string, now = Date.now()): Promise<IntakeBook[] | null> {
+export function readyIntakeBooks(root: string, folder: string, now = Date.now()): Promise<IntakeBook[] | null> {
+  return readyIntakeFiles(root, folder, now, ext => Object.hasOwn(BOOK_FORMATS, ext) ? maxBytesFor(BOOK_FORMATS[ext]) : 0);
+}
+
+export function readyIntakeAudiobooks(root: string, folder: string, now = Date.now()): Promise<IntakeBook[] | null> {
+  return readyIntakeFiles(root, folder, now, ext => ext === ".m4b" ? AUDIOBOOK_DOWNLOAD_MAX_BYTES : 0, true);
+}
+
+async function readyIntakeFiles(
+  root: string, folder: string, now: number, limitFor: (ext: string) => number, rejectInvalidSize = false,
+): Promise<IntakeBook[] | null> {
   // "null" means the file tree is still settling or could not be certified.
   if (folder !== path.basename(folder) || ignored(folder) || !folder || folder.includes("\\")) return null;
   const directory = path.join(root, folder);
   const books: IntakeBook[] = [];
   let visited = 0;
+  let invalidSize = false;
   const ready = async (dir: string, depth: number): Promise<boolean> => {
     const stat = await lstat(dir);
     if (!stat.isDirectory() || await realpath(dir) !== dir || now - stat.mtimeMs < DOWNLOAD_SETTLE_MS || depth > 5) return false;
@@ -60,12 +72,16 @@ export async function readyIntakeBooks(root: string, folder: string, now = Date.
         continue;
       }
       const ext = path.extname(entry.name).toLowerCase();
-      if (!entry.isFile() || !Object.hasOwn(BOOK_FORMATS, ext)) continue;
+      const maxSize = limitFor(ext);
+      if (!entry.isFile() || maxSize === 0) continue;
       const current = await lstat(file, { bigint: true });
       const size = Number(current.size);
       const mtimeMs = Number(current.mtimeMs);
       if (!current.isFile() || await realpath(file) !== file || now - mtimeMs < DOWNLOAD_SETTLE_MS) return false;
-      if (size < 1 || size > maxBytesFor(BOOK_FORMATS[ext])) continue;
+      if (size < 1 || size > maxSize) {
+        invalidSize ||= rejectInvalidSize;
+        continue;
+      }
       if (books.length >= MAX_BOOKS) return false;
       const id = createHash("sha256").update(JSON.stringify([path.relative(root, file), size, mtimeMs])).digest("hex");
       books.push({ id, name: entry.name, file, size, mtimeMs });
@@ -73,5 +89,5 @@ export async function readyIntakeBooks(root: string, folder: string, now = Date.
     return true;
   };
   if (!await ready(directory, 0)) return null;
-  return books.sort((a, b) => a.name.localeCompare(b.name));
+  return invalidSize ? [] : books.sort((a, b) => a.name.localeCompare(b.name));
 }

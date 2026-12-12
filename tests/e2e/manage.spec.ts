@@ -4,6 +4,7 @@
 // folder, then putting it back.
 
 import { expect, test, type Page } from "@playwright/test";
+import { showReadingControls } from "./reader-controls.ts";
 
 const CONTROL = "http://127.0.0.1:3401";
 const SPARE_FOLDER = "_Usenet/Spare.Copy.Cy.Pell.EPUB";
@@ -76,7 +77,7 @@ test("a book removed from the library leaves every device, and comes back where 
   await expect(spare(tablet)).toBeVisible({ timeout: 30_000 });
 
   // Remove it from the reader's contents sheet.
-  await page.getByRole("button", { name: "Reading position" }).click();
+  await showReadingControls(page);
   await page.getByRole("button", { name: "Contents and bookmarks" }).click();
   await page.getByRole("button", { name: "Remove from library" }).click();
   const prompt = page.getByRole("alertdialog");

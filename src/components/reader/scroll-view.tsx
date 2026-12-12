@@ -14,7 +14,7 @@ import type { ViewHandle } from "./page-view.tsx";
 const WINDOW_MAX = 7;
 
 /** Scrolls so the anchor's line is near the top of the screen. */
-function scrollToAnchor(container: HTMLElement, parsed: Map<number, Parsed>, anchor: Anchor | null) {
+function scrollToAnchor(container: HTMLElement, parsed: Map<number, Parsed>, anchor: Anchor | null, topInset: number) {
   const chapter = anchor ? parsed.get(anchor.chapter) : undefined;
   if (!anchor || !chapter) {
     container.scrollTop = 0;
@@ -25,13 +25,13 @@ function scrollToAnchor(container: HTMLElement, parsed: Map<number, Parsed>, anc
   if (spot.paragraph === firstBlock && spot.offset === 0) {
     // The chapter's start: show its heading too.
     const section = container.querySelector<HTMLElement>(`section[data-chapter="${anchor.chapter}"]`);
-    container.scrollTop = section ? section.offsetTop : 0;
+    container.scrollTop = section ? Math.max(0, section.offsetTop - topInset) : 0;
     return;
   }
   const element = container.querySelector<HTMLElement>(blockSelector(anchor.chapter, spot.paragraph));
   if (!element) return;
   const rect = (spot.offset > 0 ? charRect(element, spot.offset) : null) ?? element.getBoundingClientRect();
-  container.scrollTop = Math.max(0, container.scrollTop + rect.top - container.getBoundingClientRect().top - 24);
+  container.scrollTop = Math.max(0, container.scrollTop + rect.top - container.getBoundingClientRect().top - topInset - 24);
 }
 
 export function ScrollView({
@@ -41,8 +41,10 @@ export function ScrollView({
   start,
   bookId,
   end,
+  getTopControlsHeight,
   onPlace,
-  onToggleControls,
+  onReadForward,
+  onOpenControls,
 }: {
   ref?: React.Ref<ViewHandle>;
   parsed: Map<number, Parsed>;
@@ -51,8 +53,10 @@ export function ScrollView({
   start: Anchor | null;
   bookId: string;
   end: React.ReactNode;
+  getTopControlsHeight: () => number;
   onPlace: (anchor: Anchor, byUser: boolean) => void;
-  onToggleControls: () => void;
+  onReadForward: () => void;
+  onOpenControls: (byKeyboard?: boolean) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const [initial] = useState(start);
@@ -64,6 +68,7 @@ export function ScrollView({
   });
   const restored = useRef(false);
   const userMoved = useRef(false);
+  const readingScroll = useRef({ until: 0, top: 0, forward: 0 });
   const current = useRef<Anchor | null>(initial);
   const keep = useRef<{ chapter: string; paragraph: string; top: number } | null>(null);
 
@@ -107,8 +112,9 @@ export function ScrollView({
       if (cancelled || restored.current) return;
       restored.current = true;
       // Keyboard scrolling (space, arrows, Page Down) goes to the text.
-      container.focus({ preventScroll: true });
-      scrollToAnchor(container, parsed, initial);
+      if (document.activeElement === document.body) container.focus({ preventScroll: true });
+      scrollToAnchor(container, parsed, initial, getTopControlsHeight());
+      readingScroll.current = { until: 0, top: container.scrollTop, forward: 0 };
       const place = initial && parsed.has(initial.chapter) ? initial : anchorAtTop();
       if (place) {
         current.current = place;
@@ -118,7 +124,7 @@ export function ScrollView({
     return () => {
       cancelled = true;
     };
-  }, [parsed, initial, anchorAtTop, onPlace]);
+  }, [parsed, initial, anchorAtTop, getTopControlsHeight, onPlace]);
 
   // Keep the paragraph at the top of the screen steady when chapters are
   // added above or removed from the window.
@@ -129,6 +135,7 @@ export function ScrollView({
     keep.current = null;
     const element = container.querySelector<HTMLElement>(`[data-c="${held.chapter}"][data-p="${held.paragraph}"]`);
     if (element) container.scrollTop += element.getBoundingClientRect().top - held.top;
+    readingScroll.current.top = container.scrollTop;
   }, [range]);
 
   const growWindow = useCallback(() => {
@@ -161,6 +168,13 @@ export function ScrollView({
       cancelAnimationFrame(frame);
       frame = requestAnimationFrame(() => {
         if (!restored.current) return;
+        const reading = readingScroll.current;
+        const top = container.scrollTop;
+        if (performance.now() < reading.until && top > reading.top) {
+          reading.forward += top - reading.top;
+          if (reading.forward >= container.clientHeight) onReadForward();
+        } else if (top < reading.top) reading.forward = 0;
+        reading.top = top;
         // Until the reader moves, the place stays exactly where it was opened,
         // so switching modes back and forth never drifts.
         if (userMoved.current) {
@@ -173,8 +187,13 @@ export function ScrollView({
         growWindow();
       });
     };
-    const moved = () => {
+    const moved = (event: Event) => {
       userMoved.current = true;
+      if (event.type === "touchmove"
+          || (event instanceof WheelEvent && event.deltaY > 0 && !event.ctrlKey)
+          || (event instanceof KeyboardEvent && (event.key === "ArrowDown" || event.key === "PageDown" || (event.key === " " && !event.shiftKey)))) {
+        readingScroll.current.until = performance.now() + 800;
+      }
     };
     container.addEventListener("scroll", onScroll, { passive: true });
     for (const name of ["wheel", "touchmove", "keydown", "pointerdown"]) container.addEventListener(name, moved, { passive: true });
@@ -183,7 +202,7 @@ export function ScrollView({
       container.removeEventListener("scroll", onScroll);
       for (const name of ["wheel", "touchmove", "keydown", "pointerdown"]) container.removeEventListener(name, moved);
     };
-  }, [anchorAtTop, growWindow, onPlace]);
+  }, [anchorAtTop, growWindow, onPlace, onReadForward]);
 
   // Rotation or a window resize re-wraps the text: return to the same place.
   useEffect(() => {
@@ -196,7 +215,8 @@ export function ScrollView({
       frame = requestAnimationFrame(() => {
         if (!restored.current || container.clientWidth === width) return;
         width = container.clientWidth;
-        scrollToAnchor(container, parsed, current.current);
+        scrollToAnchor(container, parsed, current.current, getTopControlsHeight());
+        readingScroll.current = { until: 0, top: container.scrollTop, forward: 0 };
       });
     });
     observer.observe(container);
@@ -204,7 +224,7 @@ export function ScrollView({
       observer.disconnect();
       cancelAnimationFrame(frame);
     };
-  }, [parsed]);
+  }, [parsed, getTopControlsHeight]);
 
   // A place is showing when its line is on the screen.
   useImperativeHandle(
@@ -225,16 +245,26 @@ export function ScrollView({
     [parsed],
   );
 
-  const toggleControls = (event: React.MouseEvent) => {
+  const openFromText = (event: React.MouseEvent<HTMLDivElement>) => {
     if ((event.target as HTMLElement).closest("button, a")) return;
     if (window.getSelection()?.toString()) return;
-    onToggleControls();
+    const { left, width } = event.currentTarget.getBoundingClientRect();
+    const x = (event.clientX - left) / width;
+    if (x >= 0.3 && x < 0.6) onOpenControls();
   };
 
   const visible = numbers.filter((n) => n >= range.from && n <= range.to);
 
   return (
-    <div className="fl-reader-scroll" ref={scroller} tabIndex={-1} onClick={toggleControls}>
+    <div className="fl-reader-scroll" ref={scroller} tabIndex={-1} onClick={openFromText}>
+      <button
+        type="button"
+        className="fl-text-button fl-scroll-controls"
+        data-reader-controls-trigger
+        onClick={(event) => onOpenControls(event.detail === 0)}
+      >
+        Show reading controls
+      </button>
       <article className="fl-prose" lang="en">
         {visible.map((number) => (
           <ChapterSection key={`${number}-${parsed.get(number)!.sha256}`} chapter={parsed.get(number)!} />

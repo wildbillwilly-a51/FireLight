@@ -24,8 +24,9 @@ ENV FIRELIGHT_SESSION_SECRET_FILE=/config/session-secret
 ENV FIRELIGHT_LOCAL_SETUP_FILE=/config/setup-code
 
 LABEL org.opencontainers.image.title="FireLight" \
-      org.opencontainers.image.version="0.1.0-beta.2" \
+      org.opencontainers.image.version="0.1.0-beta.3" \
       org.opencontainers.image.licenses="MIT"
+RUN apk add --no-cache ffmpeg
 
 COPY --from=builder --chown=node:node /app/public ./public
 COPY --from=builder --chown=node:node /app/db ./db

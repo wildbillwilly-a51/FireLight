@@ -124,7 +124,7 @@ export type ManifestSeries = {
  */
 export function libraryManifest(
   db: Database,
-  options: { formats?: readonly ContentFormat[]; sources?: Visible } = {},
+  options: { formats?: readonly ContentFormat[]; sources?: Visible; bookIds?: ReadonlySet<string> } = {},
 ): ManifestSeries[] {
   // Only the sources this reader may see (every source when not given: tools and tests).
   const visible = options.sources ?? "all";
@@ -177,6 +177,7 @@ export function libraryManifest(
   }
   const booksBySeries = new Map<string, ManifestBook[]>();
   for (const row of books) {
+    if (options.bookIds && !options.bookIds.has(row.id)) continue;
     if (!formats.has(row.content_format === "blocks1" ? "blocks1" : "prose")) continue;
     const list = booksBySeries.get(row.series_id) ?? [];
     list.push({

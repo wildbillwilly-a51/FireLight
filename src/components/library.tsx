@@ -5,31 +5,33 @@
 // story's books (main novel, prologue, sequel). A story with only one book
 // shows that book directly.
 
-import { ArrowDownUp, ChevronLeft, ChevronRight, CircleCheck, CloudOff, LibraryBig, LogOut, Moon, MoreVertical, Pencil, RefreshCw, Search, Sun, Trash2, Upload, X } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
-import { pageAccount } from "@/lib/client/account.ts";
-import { SHARED_UPLOADS_ID } from "@/lib/books/destination.ts";
+import { ChevronLeft, ChevronRight, CircleCheck, CloudOff, Headphones, LibraryBig, Pencil, Search, Trash2, Upload } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties } from "react";
+import { pageAccount, signInHref } from "@/lib/client/account.ts";
+import type { BrowseFormat } from "@/lib/browse-format.ts";
+import type { Audiobook, ListeningPlace } from "@/lib/audiobook.ts";
+import { audioState, audiobookSnapshot, emptyAudiobookSnapshot, subscribeAudiobook } from "@/lib/client/audiobook.ts";
+import { FAMILY_SOURCE, SHARED_UPLOADS_ID } from "@/lib/books/destination.ts";
+import { DELIVERY_SOURCE_PREFIX } from "@/lib/accounts/reader-profile.ts";
 import { AddBooks } from "./add-books.tsx";
+import type { RenderBrowseBar } from "./browse-bar.tsx";
 import {
   acceptMissingBooks,
-  beginSignOut,
   bookComplete,
-  cancelSignOut,
   changeBookWithdrawal,
   deletedFiles,
   downloadComplete,
   fetchCover,
   isRemoved,
   removeAllDownloads,
-  finishSignOut,
   removeDownload,
   restoreDeletedFile,
   restoreToLibrary,
   retainedBooks,
   seriesComplete,
-  syncNow,
   type DeletedFile,
   type Snapshot,
+  manifestAudiobooks,
 } from "@/lib/client/library-store.ts";
 import type { ManifestBook, ManifestSeries } from "@/lib/library/queries.ts";
 import { collectionBooks as allCollectionBooks, visibleCollections, type CollectionMember } from "@/lib/library/collections.ts";
@@ -53,12 +55,13 @@ import { Prompt } from "./prompt.tsx";
 import { RemoveBookPrompt } from "./remove-book.tsx";
 import { readPref, writePref } from "@/lib/client/preferences.ts";
 import { BOOK_LAYOUTS, BookLayoutToggle, type BookLayout } from "./book-layout-toggle.tsx";
+import { BrowseHeaderRow, BrowseSearch, MenuChoice, SortButton } from "./browse-header.tsx";
 
 export type Filter = "all" | "reading" | "finished";
 
 /** What the library is showing. Kept by the app, so it survives opening a book and coming back. */
-export type Browse = { query: string; filter: Filter; onDevice: boolean };
-export const NO_BROWSE: Browse = { query: "", filter: "all", onDevice: false };
+export type Browse = { query: string; filter: Filter; onDevice: boolean; format: BrowseFormat };
+export const NO_BROWSE: Browse = { query: "", filter: "all", onDevice: false, format: "all" };
 
 const CLOTHS = ["var(--cloth-1)", "var(--cloth-2)", "var(--cloth-3)", "var(--cloth-4)"];
 
@@ -106,7 +109,8 @@ function describe(view: Snapshot, series: ManifestSeries, book: ManifestBook): B
   const offline = file ? bookComplete(view, book.id) : seriesComplete(view, series.id);
   const listed = view.manifest?.series.some((item) => item.books.some((entry) => entry.id === book.id)) ?? false;
   const destination = series.source === "upload" && series.sourceId
-    ? series.sourceId === SHARED_UPLOADS_ID ? "Shared library" : "Private"
+    ? series.sourceId === SHARED_UPLOADS_ID ? "Shared library" : series.sourceId === FAMILY_SOURCE ? "Family shelf"
+      : series.sourceId?.startsWith(DELIVERY_SOURCE_PREFIX) ? "Delivered books" : "Private"
     : null;
   const detail = file
     ? [
@@ -177,14 +181,24 @@ function describeCollection(series: CollectionView["series"], books: BookView[])
   };
 }
 
-type ShelfItem = { kind: "book"; item: BookView } | { kind: "collection"; item: CollectionView };
+type AudiobookView = {
+  book: Audiobook;
+  place: ListeningPlace | null;
+  progress: number;
+  started: boolean;
+  finished: boolean;
+  offline: boolean;
+};
 
-function matches(filter: Filter, item: BookView): boolean {
+type ShelfItem = { kind: "book"; item: BookView } | { kind: "collection"; item: CollectionView }
+  | { kind: "audiobook"; item: AudiobookView };
+
+function matches(filter: Filter, item: Pick<BookView, "started" | "finished">): boolean {
   return filter === "all" || (filter === "finished" ? item.finished : item.started && !item.finished);
 }
 
 /** A book passes the status chips and, when asked, is on this device. */
-function shown(browse: Browse, item: BookView): boolean {
+function shown(browse: Pick<Browse, "filter" | "onDevice">, item: BookView): boolean {
   return matches(browse.filter, item) && (!browse.onDevice || item.offline);
 }
 
@@ -231,40 +245,46 @@ const ORDER_STEP = 10_000;
 export function Library({
   view,
   shellReady,
-  theme,
   collectionId,
   groupId,
   browse,
   onBrowse,
-  onToggleTheme,
   onOpen,
+  onOpenAudio,
   onOpenCollection,
   onOpenGroup,
   onDiscover,
   onBookSearchSettings,
+  onFindAudiobooks,
   onHardcoverSettings,
   onReaderSettings,
+  onRatings,
+  onRequests,
   onBackFromGroup,
   onBack,
+  renderBar,
 }: {
   view: Snapshot;
   shellReady: boolean;
-  theme: "light" | "dark";
   /** The story whose books are shown, or null for the whole library. */
   collectionId: string | null;
   groupId: string | null;
   browse: Browse;
   onBrowse: (next: Browse) => void;
-  onToggleTheme: () => void;
   onOpen: (bookId: string) => void;
+  onOpenAudio: (id: string) => void;
   onOpenCollection: (seriesId: string) => void;
   onOpenGroup: (id: string) => void;
   onDiscover?: (location: DiscoverLocation) => void;
   onBookSearchSettings?: () => void;
+  onFindAudiobooks?: (opener: HTMLButtonElement) => void;
   onHardcoverSettings?: () => void;
   onReaderSettings?: () => void;
+  onRatings?: () => void;
+  onRequests?: (title?: string) => void;
   onBackFromGroup: (parentId: string | null) => void;
   onBack: () => void;
+  renderBar: RenderBrowseBar;
 }) {
   // The library only renders in the browser (after local storage loads), so
   // preferences can be read during the first render.
@@ -276,58 +296,32 @@ export function Library({
       return parseSort(null);
     }
   });
-  const [sortOpen, setSortOpen] = useState(false);
-  const sortRef = useRef<HTMLDivElement>(null);
-  const sortButton = useRef<HTMLButtonElement>(null);
-  const sortMenu = useRef<HTMLDivElement>(null);
-  const closeSort = () => {
-    setSortOpen(false);
-    sortButton.current?.focus();
-  };
-  /** Up and down arrows (and Home, End) move between the menu's items. */
-  /**
-   * Tab or Shift+Tab past a drop-down and its button closes it. A blur with no new focus is
-   * ignored: Safari doesn't focus a tapped button, and taps outside are handled
-   * by the pointerdown listeners below.
-   */
-  const leaves = (event: React.FocusEvent<HTMLDivElement>) =>
-    event.relatedTarget instanceof Node && !event.currentTarget.contains(event.relatedTarget);
-  const menuKeys = (event: React.KeyboardEvent<HTMLDivElement>) => {
-    const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button")];
-    const at = items.indexOf(document.activeElement as HTMLButtonElement);
-    const next =
-      event.key === "ArrowDown" ? (at + 1) % items.length
-      : event.key === "ArrowUp" ? (at - 1 + items.length) % items.length
-      : event.key === "Home" ? 0
-      : event.key === "End" ? items.length - 1
-      : -1;
-    if (next < 0) return;
-    event.preventDefault();
-    items[next]?.focus();
-  };
-  const { filter, onDevice } = browse;
+  const { filter, onDevice, format } = browse;
   const query = browse.query.trim();
+  const audioCache = useSyncExternalStore(subscribeAudiobook, audiobookSnapshot, emptyAudiobookSnapshot);
+  const recordings = useMemo(() => manifestAudiobooks(view.manifest).map((book): AudiobookView => {
+    const { place, download } = audioState(audioCache, book);
+    const seconds = place?.seconds ?? 0;
+    const finished = seconds >= book.duration - Math.min(5, book.duration * 0.01);
+    return { book, place, progress: finished ? 1 : seconds / book.duration, started: seconds > 0, finished, offline: Boolean(download) };
+  }), [view.manifest, audioCache]);
+  const audioOffline = ["offline", "unreachable", "signed-out"].includes(view.phase);
   const [showArchived, setShowArchived] = useState(
     () => readPref("firelight.showArchived", ["yes", "no"] as const, "no") === "yes",
   );
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
   const moreButton = useRef<HTMLButtonElement>(null);
   const [findingBooks, setFindingBooks] = useState<{ seed?: SuggestionSeed; opener?: HTMLButtonElement } | null>(null);
   const groupEditButton = useRef<HTMLButtonElement>(null);
   const [organizing, setOrganizing] = useState<string | null>(null);
   const [expandedGroup, setExpandedGroup] = useState<string | null>(null);
-  const closeMore = () => {
-    setMenuOpen(false);
-    moreButton.current?.focus();
-  };
   /** Edit mode: each book offers Remove (or Bring back); removed books show, faded. */
   const [editing, setEditing] = useState(false);
   /** Books waiting for the reader's yes to "Remove from my library". */
   const [removingBooks, setRemovingBooks] = useState<ManifestBook[] | null>(null);
   const account = pageAccount();
   const [addFrom, setAddFrom] = useState<{ opener: HTMLElement | null; downloads?: boolean } | null>(null);
-  const canAdd = account && !["offline", "unreachable", "signed-out", "disabled"].includes(view.phase);
+  const managed = view.manifest?.managed === undefined ? account?.managed : view.manifest.managed;
+  const canAdd = account && !managed && !["offline", "unreachable", "signed-out", "disabled"].includes(view.phase);
   const admin = account?.role === "admin";
   const suggestBooks = admin && account?.bookSuggestions && !editing &&
     view.phase !== "offline" && view.phase !== "unreachable" && view.phase !== "signed-out"
@@ -379,63 +373,6 @@ export function Library({
     setRemoving(null);
   };
 
-  /** Sign out: changes that could not upload are confirmed first; a failure is shown, never hidden. */
-  const [signOut, setSignOut] = useState<{ unsaved: number } | { error: string } | null>(null);
-  const finishSigningOut = useCallback(() => {
-    setSignOut(null);
-    finishSignOut().catch((error: unknown) => setSignOut({ error: (error as Error).message || "Signing out did not finish." }));
-  }, []);
-  const startSignOut = useCallback(async () => {
-    const { unsaved } = await beginSignOut();
-    if (unsaved > 0) setSignOut({ unsaved });
-    else finishSigningOut();
-  }, [finishSigningOut]);
-  const staySignedIn = useCallback(() => {
-    setSignOut(null);
-    cancelSignOut();
-  }, []);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const close = (event: PointerEvent) => {
-      if (!menuRef.current?.contains(event.target as Node)) setMenuOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setMenuOpen(false);
-      moreButton.current?.focus();
-    };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [menuOpen]);
-
-  // Opening the sort menu moves focus to the current choice (keyboards and screen readers start there).
-  useEffect(() => {
-    if (sortOpen) sortMenu.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
-  }, [sortOpen]);
-
-  useEffect(() => {
-    if (!sortOpen) return;
-    const close = (event: PointerEvent) => {
-      if (!sortRef.current?.contains(event.target as Node)) setSortOpen(false);
-    };
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      setSortOpen(false);
-      sortButton.current?.focus();
-    };
-    document.addEventListener("pointerdown", close);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("pointerdown", close);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [sortOpen]);
-
   /** Every story's visible books, in library order; book files kept on this device after they left the library last. */
   const stories = useMemo(
     () =>
@@ -454,29 +391,38 @@ export function Library({
 
   /** The shelf: stories (one book, or a collection), or while searching the matching books themselves. */
   const shelf = useMemo<ShelfItem[]>(() => {
-    const browsing: Browse = { query, filter, onDevice };
-    if (query) {
-      const found = stories.flatMap((story, index) =>
-        story.books
-          .filter((item) => shown(browsing, item))
-          .filter((item) => matchesSearch(query, [item.book.title, item.book.author, item.series.standalone ? null : item.series.title]))
-          .map((item) => ({ item, order: index * ORDER_STEP + item.book.order })),
-      );
-      return sortShelf(found, (entry) => bookFields(entry.item, entry.order, read), sort).map(
-        (entry): ShelfItem => ({ kind: "book", item: entry.item }),
-      );
+    const browsing = { filter, onDevice };
+    const ebookStories = format === "audio" && !editing ? [] : stories;
+    const items: { entry: ShelfItem; fields: SortFields }[] = query
+      ? ebookStories.flatMap((story, index) => story.books
+          .filter((item) => shown(browsing, item) &&
+            matchesSearch(query, [item.book.title, item.book.author, item.series.standalone ? null : item.series.title]))
+          .map((item) => ({ entry: { kind: "book", item }, fields: bookFields(item, index * ORDER_STEP + item.book.order, read) })))
+      : ebookStories
+          // A collection on this device only includes its downloaded books.
+          .map((story, index) => ({ story, members: onDevice ? story.books.filter((item) => item.offline) : story.books, order: index * ORDER_STEP }))
+          .filter(({ members }) => members.some((item) => shown(browsing, item)))
+          .map(({ story, members, order }) => {
+            if (members.length === 1) return { entry: { kind: "book", item: members[0] }, fields: bookFields(members[0], order, read) };
+            const item = describeCollection(story.series, members);
+            return { entry: { kind: "collection", item }, fields: collectionFields(item, order, read) };
+          });
+    if (!editing && format !== "ebook") {
+      for (const [index, item] of recordings.entries()) {
+        const { book, place } = item;
+        if (!matches(filter, item) || (onDevice && !item.offline) || !matchesSearch(query, [book.title, book.author, book.narrator])) continue;
+        const listened = place ? new Date(place.updatedAt) : null;
+        items.push({
+          entry: { kind: "audiobook", item },
+          fields: {
+            order: stories.length * ORDER_STEP + index, title: book.title, author: book.author ?? null, authorSort: null,
+            read: listened && Number.isFinite(listened.getTime()) ? listened.toISOString() : null, added: null, released: null,
+          },
+        });
+      }
     }
-    const items = stories
-      // "Only on this device": a story shows just its downloaded books (one left is shown as that book).
-      .map((story, index) => ({ story, members: onDevice ? story.books.filter((item) => item.offline) : story.books, order: index * ORDER_STEP }))
-      .filter(({ members }) => members.some((item) => shown(browsing, item)))
-      .map(({ story, members, order }): { entry: ShelfItem; fields: SortFields } => {
-        if (members.length === 1) return { entry: { kind: "book", item: members[0] }, fields: bookFields(members[0], order, read) };
-        const item = describeCollection(story.series, members);
-        return { entry: { kind: "collection", item }, fields: collectionFields(item, order, read) };
-      });
     return sortShelf(items, (item) => item.fields, sort).map((item) => item.entry);
-  }, [stories, query, filter, onDevice, read, sort]);
+  }, [stories, query, filter, onDevice, read, sort, recordings, editing, format]);
 
   const collection = collectionId ? (stories.find((story) => story.series.id === collectionId) ?? null) : null;
   const hiddenArchived = collection && !showArchived ? collection.series.books.filter((book) => book.archived).length : 0;
@@ -513,7 +459,8 @@ export function Library({
   const groupBackLabel = namedIndex ? "Library" : parentGroup?.name ?? "Collections";
   const canEditGroups = admin && view.phase !== "offline" && view.phase !== "unreachable";
 
-  const continueReading = useMemo(() => {
+  const recentEbook = useMemo(() => {
+    if (format === "audio") return null;
     const latest = [...view.positions.values()].sort((a, b) => (a.updatedAt < b.updatedAt ? 1 : -1));
     for (const place of latest) {
       for (const series of view.manifest?.series ?? []) {
@@ -522,7 +469,20 @@ export function Library({
       }
     }
     return null;
-  }, [view]);
+  }, [view, format]);
+
+  const recentAudio = useMemo(() => {
+    if (format === "ebook") return null;
+    let latest: (AudiobookView & { place: ListeningPlace }) | null = null;
+    for (const item of recordings) {
+      const { place } = item;
+      if (!place || !item.started || item.finished || (audioOffline && !item.offline)) continue;
+      if (!latest || place.updatedAt > latest.place.updatedAt) latest = { ...item, place };
+    }
+    return latest;
+  }, [recordings, audioOffline, format]);
+  const resumeAudio = recentAudio && (!recentEbook || recentAudio.place.updatedAt > Date.parse(recentEbook.place.updatedAt))
+    ? recentAudio : null;
 
   const chooseLayout = (next: BookLayout) => {
     setLayout(next);
@@ -539,137 +499,102 @@ export function Library({
       writePref("firelight.showArchived", value ? "no" : "yes");
       return !value;
     });
-    setMenuOpen(false);
   };
 
   const sorting = sortInfo(sort.key);
-  const sortLabel = sort.key === "library" ? sorting.label : `${sorting.label}, ${sort.direction === "asc" ? sorting.asc : sorting.desc}`;
+  const sortName = sort.key === "read" ? "Recent activity" : sorting.label;
+  const sortLabel = sort.key === "library" ? sortName : `${sortName}, ${sort.direction === "asc" ? sorting.asc : sorting.desc}`;
 
-  // Light/dark and More: in the top row of a collection page, and beside the
-  // status chips on the library page (the search field needs the top row).
-  const themeAndMenu = (
+  const renderMore = (close: () => void) => (
     <>
-      <button type="button" className="fl-icon-button" aria-label={theme === "dark" ? "Switch to light" : "Switch to dark"} onClick={onToggleTheme}>
-        {theme === "dark" ? <Sun size={20} strokeWidth={1.75} aria-hidden /> : <Moon size={20} strokeWidth={1.75} aria-hidden />}
+    <button type="button" role="menuitemcheckbox" aria-checked={showArchived} onClick={() => { toggleArchived(); close(); }}>
+      <span className="fl-check" aria-hidden>{showArchived ? "✓" : ""}</span>
+      Show archived books
+    </button>
+    {canAdd ? <button type="button" role="menuitem" onClick={() => {
+      close();
+      setAddFrom({ opener: moreButton.current });
+    }}><Upload size={16} aria-hidden /> Add books</button> : null}
+    {!groupId ? <button
+      type="button"
+      role="menuitemcheckbox"
+      aria-checked={editing}
+      onClick={() => {
+        close();
+        setEditing((value) => !value);
+      }}
+    >
+      <Pencil size={16} strokeWidth={1.75} aria-hidden /> Edit library
+    </button> : null}
+    {!namedIndex ? (
+      <button type="button" role="menuitem" onClick={() => { close(); onOpenGroup("collections"); }}>
+        <LibraryBig size={16} strokeWidth={1.75} aria-hidden /> Collections
       </button>
-      <div className="fl-menu-anchor" ref={menuRef} onBlur={(event) => leaves(event) && setMenuOpen(false)}>
-        <button
-          ref={moreButton}
-          type="button"
-          className="fl-icon-button fl-narrow"
-          aria-label="More"
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          onClick={() => setMenuOpen((open) => !open)}
-        >
-          <MoreVertical size={20} strokeWidth={1.75} aria-hidden />
-        </button>
-        {menuOpen ? (
-          <div className="fl-menu" role="menu" onKeyDown={menuKeys}>
-            <button type="button" role="menuitemcheckbox" aria-checked={showArchived} onClick={toggleArchived}>
-              <span className="fl-check" aria-hidden>{showArchived ? "✓" : ""}</span>
-              Show archived books
-            </button>
-            {canAdd ? <button type="button" role="menuitem" onClick={() => {
-              setMenuOpen(false);
-              setAddFrom({ opener: moreButton.current });
-            }}><Upload size={16} aria-hidden /> Add books</button> : null}
-            {!groupId ? <button
-              type="button"
-              role="menuitemcheckbox"
-              aria-checked={editing}
-              onClick={() => {
-                setMenuOpen(false);
-                setEditing((value) => !value);
-              }}
-            >
-              <Pencil size={16} strokeWidth={1.75} aria-hidden /> Edit library
-            </button> : null}
-            {!namedIndex ? (
-              <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onOpenGroup("collections"); }}>
-                <LibraryBig size={16} strokeWidth={1.75} aria-hidden /> Collections
-              </button>
-            ) : null}
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setMenuOpen(false);
-                void syncNow();
-              }}
-            >
-              <RefreshCw size={16} strokeWidth={1.75} aria-hidden /> Sync now
-            </button>
-            {admin && account?.findBooks && view.phase !== "offline" ? (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setFindingBooks({});
-                }}
-              >
-                <Search size={16} strokeWidth={1.75} aria-hidden /> Find books
-              </button>
-            ) : null}
-            {canAdd && account.canImportDownloads ? (
-              <button type="button" role="menuitem" onClick={() => {
-                setMenuOpen(false);
-                setAddFrom({ opener: moreButton.current, downloads: true });
-              }}>
-                <Upload size={16} strokeWidth={1.75} aria-hidden /> Import downloads
-              </button>
-            ) : null}
-            {onBookSearchSettings ? (
-              <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onBookSearchSettings(); }}>
-                <Search size={16} strokeWidth={1.75} aria-hidden /> Book search connections
-              </button>
-            ) : null}
-            {onHardcoverSettings ? (
-              <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onHardcoverSettings(); }}>
-                <LibraryBig size={16} strokeWidth={1.75} aria-hidden /> Hardcover connection
-              </button>
-            ) : null}
-            {onReaderSettings ? (
-              <button type="button" role="menuitem" onClick={() => { setMenuOpen(false); onReaderSettings(); }}>
-                <LibraryBig size={16} strokeWidth={1.75} aria-hidden /> {admin ? "Reader settings" : "Account settings"}
-              </button>
-            ) : null}
-            {view.downloads.length ? (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setRemoving("all");
-                }}
-              >
-                <Trash2 size={16} strokeWidth={1.75} aria-hidden /> Remove all downloads
-              </button>
-            ) : null}
-            {pageAccount() ? (
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  void startSignOut();
-                }}
-              >
-                <LogOut size={16} strokeWidth={1.75} aria-hidden /> Sign out
-              </button>
-            ) : null}
-            <div className="fl-menu-rule" role="separator" />
-            <button type="button" role="menuitem" className="fl-menu-done" onClick={closeMore}>Done</button>
-          </div>
-        ) : null}
-      </div>
+    ) : null}
+    {admin && account?.findBooks && view.phase !== "offline" ? (
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          close();
+          setFindingBooks({});
+        }}
+      >
+        <Search size={16} strokeWidth={1.75} aria-hidden /> Find books
+      </button>
+    ) : null}
+    {canAdd && account.canImportDownloads ? (
+      <button type="button" role="menuitem" onClick={() => {
+        close();
+        setAddFrom({ opener: moreButton.current, downloads: true });
+      }}>
+        <Upload size={16} strokeWidth={1.75} aria-hidden /> Import downloads
+      </button>
+    ) : null}
+    {onFindAudiobooks ? <button type="button" role="menuitem" onClick={(event) => {
+      const opener = event.currentTarget;
+      close();
+      onFindAudiobooks(opener);
+    }}><Search size={16} strokeWidth={1.75} aria-hidden /> Find audiobooks</button> : null}
+    {onBookSearchSettings ? (
+      <button type="button" role="menuitem" onClick={() => { close(); onBookSearchSettings(); }}>
+        <Search size={16} strokeWidth={1.75} aria-hidden /> Book search connections
+      </button>
+    ) : null}
+    {onHardcoverSettings ? (
+      <button type="button" role="menuitem" onClick={() => { close(); onHardcoverSettings(); }}>
+        <LibraryBig size={16} strokeWidth={1.75} aria-hidden /> Hardcover connection
+      </button>
+    ) : null}
+    {onReaderSettings ? (
+      <button type="button" role="menuitem" onClick={() => { close(); onReaderSettings(); }}>
+        <LibraryBig size={16} strokeWidth={1.75} aria-hidden /> {admin ? "Reader settings" : "Account settings"}
+      </button>
+    ) : null}
+    {onRatings ? <button type="button" role="menuitem" onClick={() => { close(); onRatings(); }}>
+      <LibraryBig size={16} strokeWidth={1.75} aria-hidden /> Ratings and review
+    </button> : null}
+    {onRequests ? <button type="button" role="menuitem" onClick={() => { close(); onRequests(); }}>
+      Book requests
+    </button> : null}
+    {view.downloads.length || Object.values(audioCache).some(({ download }) => download) ? (
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          close();
+          setRemoving("all");
+        }}
+      >
+        <Trash2 size={16} strokeWidth={1.75} aria-hidden /> Remove all downloads
+      </button>
+    ) : null}
     </>
   );
 
   return (
-    <div className="fl-app">
-      {addFrom ? <AddBooks shared={Boolean(account?.canAddShared)} fromDownloads={addFrom.downloads} onClose={() => setAddFrom(null)}
+    <div className="fl-app fl-browse-library">
+      {addFrom && !managed ? <AddBooks shared={Boolean(account?.canAddShared)} family={admin} fromDownloads={addFrom.downloads} onClose={() => setAddFrom(null)}
         returnTo={() => addFrom.opener?.isConnected ? addFrom.opener : moreButton.current} /> : null}
       {findingBooks ? (
         <FindBooks seed={findingBooks.seed} discover={account?.bookSuggestions === true} shared={Boolean(account?.canAddShared)} onClose={() => setFindingBooks(null)}
@@ -677,90 +602,42 @@ export function Library({
           returnTo={() => findingBooks.opener?.isConnected ? findingBooks.opener : moreButton.current} />
       ) : null}
       <header className="fl-top">
-        <div className="fl-top-row">
-          {groupId ? (
-            <>
+        {groupId || collection ? (
+          <div className="fl-top-row">
+            {groupId ? (
               <button type="button" className="fl-text-button fl-back fl-group-back" aria-label={`Back to ${groupBackLabel}`} onClick={() => onBackFromGroup(namedIndex ? null : parentGroup?.id ?? "collections")}>
                 <ChevronLeft size={22} strokeWidth={1.75} aria-hidden /> <span>{groupBackLabel}</span>
               </button>
-              <span className="fl-grow" />
-            </>
-          ) : collection ? (
-            <>
+            ) : (
               <button type="button" className="fl-text-button fl-back" aria-label="Back to library" onClick={onBack}>
                 <ChevronLeft size={22} strokeWidth={1.75} aria-hidden /> Library
               </button>
-              <span className="fl-grow" />
-            </>
-          ) : (
-            <>
-              <h1>Library</h1>
-              <SearchField value={browse.query} onChange={(next) => onBrowse({ ...browse, query: next })} />
-              <span className="fl-grow" />
-              <div className="fl-menu-anchor" ref={sortRef} onBlur={(event) => leaves(event) && setSortOpen(false)}>
-                <button
-                  ref={sortButton}
-                  type="button"
-                  className="fl-icon-button fl-sort-button"
-                  aria-label={`Sort: ${sortLabel}${onDevice ? ". Showing only books on this device" : ""}`}
-                  aria-haspopup="menu"
-                  aria-expanded={sortOpen}
-                  onClick={() => setSortOpen((open) => !open)}
-                >
-                  <ArrowDownUp size={20} strokeWidth={1.75} aria-hidden />
-                  {sort.key !== "library" || onDevice ? <span className="fl-dot" aria-hidden /> : null}
-                </button>
-                {sortOpen ? (
-                  <div className="fl-menu fl-sort-menu" role="menu" aria-label="Sort and show" ref={sortMenu} onKeyDown={menuKeys}>
-                    <div className="fl-menu-heading" aria-hidden>
-                      Sort by
-                    </div>
-                    {SORTS.map((info) => (
-                      <button
-                        key={info.key}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={sort.key === info.key}
-                        onClick={() => sort.key !== info.key && chooseSort({ key: info.key, direction: info.first })}
-                      >
-                        <span className="fl-check" aria-hidden>{sort.key === info.key ? "✓" : ""}</span>
-                        {info.label}
-                      </button>
-                    ))}
-                    {sort.key !== "library" ? (
-                      <>
-                        <div className="fl-menu-rule" role="separator" />
-                        {([sorting.first, sorting.first === "asc" ? "desc" : "asc"] as const).map((direction) => (
-                          <button
-                            key={direction}
-                            type="button"
-                            role="menuitemradio"
-                            aria-checked={sort.direction === direction}
-                            onClick={() => chooseSort({ key: sort.key, direction })}
-                          >
-                            <span className="fl-check" aria-hidden>{sort.direction === direction ? "✓" : ""}</span>
-                            {direction === "asc" ? sorting.asc : sorting.desc}
-                          </button>
-                        ))}
-                      </>
-                    ) : null}
-                    <div className="fl-menu-rule" role="separator" />
-                    <button type="button" role="menuitemcheckbox" aria-checked={onDevice} onClick={() => onBrowse({ ...browse, onDevice: !onDevice })}>
-                      <span className="fl-check" aria-hidden>{onDevice ? "✓" : ""}</span>
-                      Only books on this device
-                    </button>
-                    <div className="fl-menu-rule" role="separator" />
-                    <button type="button" role="menuitem" className="fl-menu-done" onClick={closeSort}>
-                      Done
-                    </button>
-                  </div>
-                ) : null}
-              </div>
-            </>
-          )}
-          <BookLayoutToggle layout={layout} onChange={chooseLayout} />
-          {collection || groupId ? themeAndMenu : null}
-        </div>
+            )}
+            <span className="fl-grow" />
+            <BookLayoutToggle layout={layout} onChange={chooseLayout} />
+          </div>
+        ) : (
+          <BrowseHeaderRow title="Library"
+            format={!managed && !editing ? { value: format, onChange: (next) => onBrowse({ ...browse, format: next }) } : undefined}
+            search={<BrowseSearch label="Search library" value={browse.query} onChange={(next) => onBrowse({ ...browse, query: next })} />}
+            layout={layout} onLayout={chooseLayout}
+            sort={<SortButton label={`Sort: ${sortLabel}${onDevice ? ". Showing only books on this device" : ""}`}
+              changed={sort.key !== "library" || onDevice}>
+              {SORTS.map((info) => <MenuChoice key={info.key} label={info.key === "read" ? "Recent activity" : info.label}
+                checked={sort.key === info.key} onChoose={() => sort.key !== info.key && chooseSort({ key: info.key, direction: info.first })} />)}
+              {sort.key !== "library" ? <>
+                <div className="fl-menu-rule" role="separator" />
+                {([sorting.first, sorting.first === "asc" ? "desc" : "asc"] as const).map((direction) => (
+                  <MenuChoice key={direction} label={direction === "asc" ? sorting.asc : sorting.desc}
+                    checked={sort.direction === direction} onChoose={() => chooseSort({ key: sort.key, direction })} />
+                ))}
+              </> : null}
+              <div className="fl-menu-rule" role="separator" />
+              <MenuChoice checkbox label="Only books on this device" checked={onDevice}
+                onChoose={() => onBrowse({ ...browse, onDevice: !onDevice })} />
+            </SortButton>}
+          />
+        )}
         {groupId ? (
           <div className="fl-filter-row">
             <h1 className="fl-collection-title">{namedGroup?.name ?? "Collections"}</h1>
@@ -810,18 +687,21 @@ export function Library({
           <div className="fl-filter-row fl-library-status-filters">
             {(["all", "reading", "finished"] as const).map((value) => (
               <button key={value} type="button" className="fl-chip" aria-pressed={filter === value} onClick={() => onBrowse({ ...browse, filter: value })}>
-                {value === "all" ? "All" : value === "reading" ? "Reading" : "Finished"}
+                {value === "all" ? "Any status" : value === "reading" ? "In progress" : "Finished"}
               </button>
             ))}
-            <span className="fl-grow" />
-            {onDiscover ? <button type="button" className="fl-text-button fl-library-discover"
-              onClick={() => onDiscover({ view: { tab: "home" } })}>Discover</button> : null}
-            {themeAndMenu}
           </div>
         )}
       </header>
 
+      {view.phase === "signed-out" ? (
+        <div className="fl-status fl-sync-recovery" role="status">
+          <CloudOff size={16} strokeWidth={1.75} aria-hidden />
+          <span>Library may be out of date. <a href={signInHref()}>Sign in to continue</a></span>
+        </div>
+      ) : null}
       <main className="fl-scroll" key={groupId ?? "library"}>
+        {managed && !managed.library ? <p className="fl-muted-small">Library is off for this reader.</p> : null}
         {editing && !groupId ? (
           <div className="fl-results fl-editing" role="status">
             <span className="fl-muted-small">Editing library · tap a book to remove it, or a faded one to bring it back</span>
@@ -900,26 +780,27 @@ export function Library({
           </>
         ) : (
           <>
-            {continueReading && filter !== "finished" && !query && !onDevice ? (
-              <section className="fl-continue" aria-label="Continue reading">
-                <div className="fl-mini-cover" style={{ background: continueReading.cloth }}>
-                  <BookArtwork item={continueReading} />
-                </div>
-                <div className="fl-continue-text">
-                  <div className="fl-eyebrow">Continue reading</div>
-                  <div className="fl-continue-title">{continueReading.book.title}</div>
-                  <div className="fl-muted-small">
-                    {/* The story's name tells generations apart; a one-book story would just repeat the title. */}
-                    {continueReading.series.title !== continueReading.book.title ? `${continueReading.series.title} · ` : ""}
-                    Chapter {continueReading.place.chapter} ·{" "}
-                    {Math.round(continueReading.progress * 100)}%
-                  </div>
-                  <Progress value={continueReading.progress} />
-                </div>
-                <button type="button" className="fl-primary" onClick={() => onOpen(continueReading.book.id)}>
-                  Resume
-                </button>
-              </section>
+            {filter !== "finished" && !query && !onDevice ? (
+              resumeAudio && !editing ? (
+                <ContinueReading
+                  title={resumeAudio.book.title}
+                  detail={`Audiobook · Chapter ${resumeAudio.book.chapters.findLastIndex((chapter) => chapter.start <= resumeAudio.place.seconds) + 1}`}
+                  progress={resumeAudio.progress}
+                  artwork={<Headphones size={24} strokeWidth={1.5} aria-hidden />}
+                  cloth={CLOTHS[0]}
+                  onResume={() => onOpenAudio(resumeAudio.book.id)}
+                />
+              ) : recentEbook ? (
+                <ContinueReading
+                  title={recentEbook.book.title}
+                  detail={(recentEbook.series.title !== recentEbook.book.title ? `${recentEbook.series.title} · ` : "") +
+                    `Chapter ${recentEbook.place.chapter}`}
+                  progress={recentEbook.progress}
+                  artwork={<BookArtwork item={recentEbook} />}
+                  cloth={recentEbook.cloth}
+                  onResume={() => onOpen(recentEbook.book.id)}
+                />
+              ) : null
             ) : null}
 
             {query || onDevice ? (
@@ -944,6 +825,9 @@ export function Library({
                     Clear search
                   </button>
                 ) : null}
+                {query && managed?.requests && onRequests ? (
+                  <button type="button" className="fl-text-button" onClick={() => onRequests(query)}>Request by title</button>
+                ) : null}
               </div>
             ) : null}
             {shelf.length === 0 ? (
@@ -962,6 +846,9 @@ export function Library({
                   entry.kind === "book" ? (
                     <BookTile key={entry.item.book.id} layout={layout} item={entry.item} onOpen={onOpen}
                       onSuggest={suggestBooks} onEdit={editing ? editBook : undefined} />
+                  ) : entry.kind === "audiobook" ? (
+                    <AudiobookTile key={entry.item.book.id} item={entry.item} layout={layout}
+                      online={!audioOffline} onOpen={onOpenAudio} />
                   ) : layout === "grid" ? (
                     <GridCollection key={entry.item.series.id} item={entry.item} onOpen={onOpenCollection} />
                   ) : (
@@ -1025,7 +912,7 @@ export function Library({
         )}
       </main>
 
-      <StatusBar view={view} shellReady={shellReady} />
+      {view.phase !== "signed-out" ? <StatusBar view={view} shellReady={shellReady} /> : null}
 
       {organizing ? (
         <OrganizeCollections
@@ -1035,33 +922,6 @@ export function Library({
           onClose={() => setOrganizing(null)}
           returnTo={() => groupEditButton.current ?? moreButton.current}
         />
-      ) : null}
-
-      {signOut && "unsaved" in signOut ? (
-        <Prompt
-          alert
-          title={`${signOut.unsaved === 1 ? "1 change has" : `${signOut.unsaved} changes have`} not been saved to FireLight`}
-          primary="Sign out anyway"
-          secondary="Stay signed in"
-          onPrimary={finishSigningOut}
-          onSecondary={staySignedIn}
-          returnTo={() => moreButton.current}
-        >
-          They are on this device only, and signing out removes them. Stay signed in to keep them; they upload when FireLight is reachable.
-        </Prompt>
-      ) : null}
-      {signOut && "error" in signOut ? (
-        <Prompt
-          alert
-          title="Signing out did not finish"
-          primary="Try again"
-          secondary="Reload"
-          onPrimary={finishSigningOut}
-          onSecondary={() => location.reload()}
-          returnTo={() => moreButton.current}
-        >
-          {signOut.error}
-        </Prompt>
       ) : null}
 
       {removingBooks ? (
@@ -1089,41 +949,64 @@ export function Library({
           offline until you open one again, which downloads {removing === "all" ? "its series" : "them"} again.
         </Prompt>
       ) : null}
+      {renderBar(renderMore, moreButton)}
     </div>
   );
 }
 
-/** The small search box beside "Library": title, author or series. */
-function SearchField({ value, onChange }: { value: string; onChange: (next: string) => void }) {
+function ContinueReading({ title, detail, artwork, cloth, progress, onResume }: {
+  title: string; detail: string; artwork: React.ReactNode; cloth: string; progress: number; onResume: () => void;
+}) {
   return (
-    <div className="fl-search">
-      <Search className="fl-search-icon" size={16} strokeWidth={1.75} aria-hidden />
-      <input
-        type="search"
-        value={value}
-        placeholder="Search"
-        aria-label="Search library"
-        enterKeyHint="search"
-        autoComplete="off"
-        autoCorrect="off"
-        autoCapitalize="none"
-        spellCheck={false}
-        onChange={(event) => onChange(event.target.value)}
-        onKeyDown={(event) => {
-          // Return puts the phone's keyboard away; the results are already showing.
-          if (event.key === "Enter") event.currentTarget.blur();
-          else if (event.key === "Escape" && value) {
-            event.preventDefault();
-            onChange("");
-          }
-        }}
-      />
-      {value ? (
-        <button type="button" className="fl-search-clear" aria-label="Clear search" onClick={() => onChange("")}>
-          <X size={16} strokeWidth={1.75} aria-hidden />
-        </button>
-      ) : null}
-    </div>
+    <section className="fl-continue" aria-label="Continue reading">
+      <div className="fl-mini-cover" style={{ background: cloth }}>{artwork}</div>
+      <div className="fl-continue-text">
+        <div className="fl-eyebrow">Continue reading</div>
+        <div className="fl-continue-title">{title}</div>
+        <div className="fl-muted-small">{detail} · {Math.round(progress * 100)}%</div>
+        <Progress value={progress} />
+      </div>
+      <button type="button" className="fl-primary" onClick={onResume}>Resume</button>
+    </section>
+  );
+}
+
+function AudiobookTile({ item, layout, online, onOpen }: {
+  item: AudiobookView; layout: BookLayout; online: boolean; onOpen: (id: string) => void;
+}) {
+  const { book, progress, offline, started, finished } = item;
+  const status = finished ? "Finished" : started ? `${Math.floor(progress * 100)}% listened` : "Not started";
+  const label = `${book.title}, Audiobook, ${status}`;
+  const open = () => onOpen(book.id);
+  if (layout === "grid") {
+    return (
+      <button type="button" className="fl-grid-book" aria-label={label} onClick={open} disabled={!online && !offline}>
+        <div className="fl-cover" style={{ background: CLOTHS[0] }}>
+          <span className="fl-cover-series">Audiobook</span>
+          <span className="fl-cover-title">{book.title}</span>
+          <span className="fl-cover-rule" />
+        </div>
+        <Progress value={progress} />
+        <div className="fl-grid-meta">
+          <span>{status}</span>
+          <OfflineMark offline={offline} size={14} />
+        </div>
+      </button>
+    );
+  }
+  return (
+    <button type="button" className="fl-list-book" aria-label={label} onClick={open} disabled={!online && !offline}>
+      <div className="fl-list-cover fl-library-audio-icon" aria-hidden><Headphones size={20} strokeWidth={1.5} /></div>
+      <div className="fl-list-text">
+        <div className="fl-list-title">{book.title}</div>
+        <div className="fl-muted-small">{["Audiobook", book.author, !book.author && book.narrator].filter(Boolean).join(" · ")}</div>
+        <Progress value={progress} />
+      </div>
+      <div className="fl-list-side">
+        <span>{status}</span>
+        <OfflineMark offline={offline} size={16} />
+      </div>
+    </button>
   );
 }
 
@@ -1384,16 +1267,6 @@ function StatusBar({ view, shellReady }: { view: Snapshot; shellReady: boolean }
     case "unreachable":
       offlineIcon = true;
       text = "Can’t reach FireLight · showing saved books";
-      break;
-    case "signed-out":
-      text = (
-        <>
-          Reading offline ·{" "}
-          {/* A full page load is required so the sign-in proxy's sign-in can run. */}
-          {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
-          <a href="/?sign-in=1">Sign in to sync</a>
-        </>
-      );
       break;
     case "error":
       text = view.message ?? "Sync had a problem. It will try again.";

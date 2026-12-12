@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { clearSignedOut } from "@/lib/client/account.ts";
 
-export function LocalSignIn() {
+export function LocalSignIn({ bookId }: { bookId?: string }) {
   const [setup, setSetup] = useState<boolean>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -37,7 +37,7 @@ export function LocalSignIn() {
         throw new Error(result.error || "Couldn’t sign in.");
       }
       clearSignedOut();
-      location.assign("/");
+      location.assign(bookId ? `/?book=${encodeURIComponent(bookId)}` : "/");
     } catch (failure) {
       setError(failure instanceof Error ? failure.message : "Couldn’t sign in.");
       setBusy(false);

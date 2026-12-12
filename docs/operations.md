@@ -4,6 +4,25 @@ Keep the Compose project name and its two volumes across updates. The data
 volume holds the library and reader data. The settings volume holds the setup
 code and the key that protects optional connections.
 
+## Set up a household
+
+Open **Library → More → Reader settings** to add readers or choose a managed
+reading profile. Use **Ratings and review** to assign an age and content
+labels to an exact edition. Managed readers can see approved Family shelf
+books and books delivered to their own accounts, subject to their settings.
+In **Add books**, administrators can add to the Family shelf.
+
+Standard readers can request books from Discover or by title from
+**Book requests**. Managed readers with requests enabled can request by title
+or from their Family catalogue. Administrators approve requests, choose a
+copy, and deliver it to the requester or add it to **Shared library**.
+Shared delivery requires the requester to have Shared access. Review the
+exact edition against the reader's limits before delivering it to a managed
+account. Use **Remove reader access** in Book requests to recall an individual
+delivery, or **Edit library** to withdraw a Shared book for everyone.
+Restoring a Shared book in Edit library makes it available again to readers
+with Shared access, including the person who requested it.
+
 ## Withdraw a book
 
 In **Edit library**, open a book’s removal dialog and select **Withdraw from
@@ -53,6 +72,42 @@ Keep the entire resulting folder in a safe location. It contains private books,
 reader accounts, and reading data. Back up any separately mounted books folders
 as well. If you use Hardcover or book search, plan to enter the connections
 again after a restore. The backup contains the library and original files.
+
+### When rootless Docker cannot write to the backup folder
+
+Use a Docker volume as staging storage. The commands below are for a Linux
+shell. Run them beside your Compose file.
+
+```sh
+STAMP="$(date +%Y%m%d-%H%M%S)-$$"
+STAGING="firelight-backup-$STAMP"
+ARCHIVE="firelight-library-$STAMP.tar.gz"
+docker volume create "$STAGING"
+docker run --rm --network none --user 0 \
+  --volume "$STAGING:/backups" --entrypoint sh firelight:0.1.0-beta.3 \
+  -c 'chown 1000:1000 /backups && chmod 700 /backups'
+docker compose run --rm --no-deps --volume "$STAGING:/backups" \
+  --entrypoint node firelight /app/scripts/firelight-backup.mjs \
+  backup /data /backups/library-backup
+(umask 077; set -C; docker compose run --rm --no-deps -T \
+  --volume "$STAGING:/backups:ro" --entrypoint tar firelight \
+  -czf - -C /backups library-backup > "$ARCHIVE") && \
+tar -tzf "$ARCHIVE" && docker volume rm "$STAGING"
+```
+
+Store the archive separately from your FireLight volumes. To restore from it,
+extract your own archive into `backups` and follow the restore instructions
+below if your Docker host can mount that folder. If it cannot, create a fresh
+staging volume with the first five commands above and set `ARCHIVE` to the
+backup file you want to restore. Load it into that volume, then substitute
+`"$STAGING:/backups:ro"` for the host folder mount in the restore command.
+After verifying the restored library, remove the staging volume with
+`docker volume rm "$STAGING"`.
+
+```sh
+docker run --rm -i --network none --volume "$STAGING:/backups" \
+  --entrypoint tar firelight:0.1.0-beta.3 -xzf - -C /backups < "$ARCHIVE"
+```
 
 ## Restore
 

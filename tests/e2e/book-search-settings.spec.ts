@@ -26,11 +26,11 @@ test("app-saved book search works without Hardcover and can be disconnected", as
 
   await more(page).click();
   await expect(page.getByRole("menuitem", { name: "Find books", exact: true })).toHaveCount(0);
-  await page.getByRole("menuitem", { name: "Done" }).click();
+  await page.getByRole("menuitem", { name: "Close" }).click();
   await expect(page.getByRole("menu")).toHaveCount(0);
   await expect(more(page)).toBeFocused();
   await more(page).click();
-  await page.getByRole("heading", { name: "Library", level: 1 }).click();
+  await page.locator(".fl-browse-options-backdrop").click({ position: { x: 8, y: 8 } });
   await expect(page.getByRole("menu")).toHaveCount(0);
 
   await more(page).click();

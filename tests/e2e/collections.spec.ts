@@ -51,10 +51,10 @@ test("reviewed collections nest, preserve order and browse offline", async ({ pa
   const reference = await cardGeometry(structural);
 
   await more(page).click();
-  await page.getByRole("menuitem", { name: "Done" }).click();
+  await page.getByRole("menuitem", { name: "Close" }).click();
   await expect(more(page)).toBeFocused();
   await more(page).click();
-  await page.getByRole("heading", { name: "Library", exact: true }).click();
+  await page.locator(".fl-browse-options-backdrop").click({ position: { x: 8, y: 8 } });
   await expect(page.getByRole("menu")).toHaveCount(0);
   await more(page).click();
   await page.getByRole("menuitemcheckbox", { name: "Edit library" }).click();
@@ -117,7 +117,8 @@ test("reviewed collections nest, preserve order and browse offline", async ({ pa
 test("admins can make overlapping subcollections; source grants protect collection names", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await openWithBooks(page);
-  await page.getByRole("button", { name: "Switch to light" }).click();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitem", { name: "Switch to light" }).click();
   const reference = await cardGeometry(tile(page, /^Harbour Tales, 2 books/));
   await showCollections(page);
   await page.getByRole("button", { name: "Manage collections" }).click();

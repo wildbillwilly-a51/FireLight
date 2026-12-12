@@ -155,25 +155,6 @@ export function bookProgress(
   return Math.max(0, Math.min(1, (before + within) / total));
 }
 
-/** The chapter and share of it at a share of the whole book: the inverse of bookProgress. */
-export function placeAtProgress(
-  chapters: Array<{ number: number; words: number }>,
-  progress: number,
-): { chapter: number; fraction: number } | null {
-  if (!chapters.length) return null;
-  const sorted = [...chapters].sort((a, b) => a.number - b.number);
-  const total = sorted.reduce((sum, chapter) => sum + Math.max(1, chapter.words), 0);
-  let remaining = Math.max(0, Math.min(1, progress)) * total;
-  for (const [index, chapter] of sorted.entries()) {
-    const words = Math.max(1, chapter.words);
-    if (remaining < words || index === sorted.length - 1) {
-      return { chapter: chapter.number, fraction: Math.max(0, Math.min(1, remaining / words)) };
-    }
-    remaining -= words;
-  }
-  return null;
-}
-
 /** An anchor at the start of the paragraph nearest a share of the chapter. */
 export function anchorAtFraction(
   chapter: ChapterBlocks,
@@ -182,6 +163,27 @@ export function anchorAtFraction(
 ): Anchor {
   const spot = atFraction(chapter.blocks, fraction);
   return makeAnchor(chapter, spot.paragraph, spot.offset, context);
+}
+
+/** Seek by characters so even a single long paragraph can be scrubbed. */
+export function chapterSeekAnchor(chapter: ChapterBlocks, fraction: number, context: Parameters<typeof makeAnchor>[3]): Anchor {
+  if (fraction <= 0) return makeAnchor(chapter, chapter.blocks[0]?.index ?? 0, 0, context);
+  const textBlocks = chapter.blocks.filter(
+    (block): block is Extract<ProseBlock, { kind: "paragraph" }> => block.kind === "paragraph" && block.text.length > 0,
+  );
+  const last = textBlocks.at(-1);
+  if (!last) return makeAnchor(chapter, chapter.blocks[0]?.index ?? 0, 0, context);
+  let offset = Math.round(Math.max(0, Math.min(1, fraction)) * totalChars(textBlocks));
+  for (const block of textBlocks) {
+    if (offset < block.text.length) {
+      // Keep a UTF-16 surrogate pair together when the target lands inside it.
+      const unit = block.text.charCodeAt(offset);
+      if (unit >= 0xdc00 && unit <= 0xdfff && offset > 0) offset -= 1;
+      return makeAnchor(chapter, block.index, offset, context);
+    }
+    offset -= block.text.length;
+  }
+  return makeAnchor(chapter, last.index, last.text.length, context);
 }
 
 /** Finished means on the last chapter and nearly at its end. */

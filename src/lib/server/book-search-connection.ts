@@ -1,19 +1,19 @@
 import "server-only";
 
-import { parseHydraReleases, SEARCH_LIMIT } from "../usenet.ts";
+import { parseHydraReleases, SEARCH_LIMIT, type ReleaseKind } from "../usenet.ts";
 import type { BookSearchSettings } from "./config.ts";
 import { readJson } from "./http.ts";
 
 export async function fetchHydraReleases(
-  settings: BookSearchSettings, query: string, signal: AbortSignal, limit = SEARCH_LIMIT,
+  settings: BookSearchSettings, query: string, signal: AbortSignal, limit = SEARCH_LIMIT, kind: ReleaseKind = "ebook",
 ) {
   const url = new URL("api", settings.hydra);
   url.search = new URLSearchParams({
-    t: "search", cat: "7020,8010", o: "json", limit: String(limit), q: query, apikey: settings.hydraKey,
+    t: "search", cat: kind === "audiobook" ? "3030" : "7020,8010", o: "json", limit: String(limit), q: query, apikey: settings.hydraKey,
   }).toString();
   const response = await fetch(url, { cache: "no-store", redirect: "error", signal });
   if (!response.ok) throw new Error("Hydra search unavailable");
-  return parseHydraReleases(await readJson(response, 2 * 1024 * 1024), settings.hydra);
+  return parseHydraReleases(await readJson(response, 2 * 1024 * 1024), settings.hydra, kind);
 }
 
 async function checkHydra(settings: BookSearchSettings, signal: AbortSignal): Promise<string | null> {

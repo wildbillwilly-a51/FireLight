@@ -4,11 +4,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { constants, createReadStream, createWriteStream, promises as fs } from "node:fs";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
-import { canSee, type Reader } from "../accounts/users.ts";
+import { canSee, ensureFamilySource, type Reader } from "../accounts/users.ts";
 import { BOOK_FORMATS, maxBytesFor, sameFile, type ImportRequest } from "../books/contract.ts";
-import { SHARED_UPLOADS_ID, UPLOAD_CHUNK_BYTES, uploadSourceId, type BookDestination } from "../books/destination.ts";
+import { FAMILY_SOURCE, SHARED_UPLOADS_ID, UPLOAD_CHUNK_BYTES, uploadSourceId, type BookDestination, type UploadDestination } from "../books/destination.ts";
 import { DOWNLOAD_SETTLE_MS, type IntakeBook } from "../books/download-intake.ts";
 import { recordImport, WithdrawnBookImport } from "../books/scan.ts";
+import { transaction } from "../db/database.ts";
 import { dataDir } from "./config.ts";
 import { database, importBook } from "./library.ts";
 
@@ -55,6 +56,7 @@ function getUpload(reader: Reader, id: string): Upload {
   const row = database().prepare("SELECT id, user_id, source_id, name, bytes, book_id FROM managed_uploads WHERE id = ? AND user_id = ?")
     .get(id, reader.id) as Upload | undefined;
   if (!row) throw new UploadProblem(404, "That upload was not found.");
+  if (row.source_id === FAMILY_SOURCE && !reader.admin) throw new UploadProblem(403, "Only an administrator can add to the Family shelf.");
   if (!canSee(reader.sources, row.source_id)) throw new UploadProblem(403, "You no longer have access to that library.");
   return row;
 }
@@ -88,17 +90,22 @@ async function expireUploads() {
   }
 }
 
-export async function startUpload(reader: Reader, name: string, bytes: number, destination: BookDestination) {
+export function startUpload(reader: Reader, name: string, bytes: number, destination: UploadDestination) {
+  if (destination === "family" && !reader.admin) throw new UploadProblem(403, "Only an administrator can add to the Family shelf.");
   if (destination === "shared" && !canSee(reader.sources, SHARED_UPLOADS_ID)) {
     throw new UploadProblem(403, "Ask an administrator for access to the shared library.");
   }
+  if (destination === "family") ensureFamilySource(database());
+  return reserveUpload(reader.id, uploadSourceId(reader.id, destination), name, bytes, destination === "private");
+}
+
+async function reserveUpload(userId: string, sourceId: string, name: string, bytes: number, privateSource = false) {
   const filename = safeName(name);
   if (!Number.isSafeInteger(bytes) || bytes < 1 || bytes > maxBytesFor(BOOK_FORMATS[path.extname(filename)])) {
     throw new UploadProblem(413, "That file is empty or too large.");
   }
   await expireUploads();
   const id = randomUUID();
-  const sourceId = uploadSourceId(reader.id, destination);
   const files = locations({ id, source_id: sourceId, name: filename });
   await fs.mkdir(path.dirname(files.stage), { recursive: true, mode: 0o700 });
   const disk = await fs.statfs(files.root);
@@ -107,19 +114,19 @@ export async function startUpload(reader: Reader, name: string, bytes: number, d
     SELECT COALESCE(SUM(bytes), 0) AS bytes, COUNT(*) AS total,
       COALESCE(SUM(user_id = ?), 0) AS owned
     FROM managed_uploads WHERE book_id IS NULL
-  `).get(reader.id) as { bytes: number; total: number; owned: number };
+  `).get(userId) as { bytes: number; total: number; owned: number };
   if (outstanding.owned >= 4 || outstanding.total >= 32) throw new UploadProblem(429, "Too many uploads are waiting. Finish or cancel one first.");
   if (bytes + outstanding.bytes + DISK_RESERVE > disk.bavail * disk.bsize) {
     throw new UploadProblem(507, "There isn’t enough free space to add this book.");
   }
-  if (destination === "private") {
+  if (privateSource) {
     db.prepare(`
       INSERT OR IGNORE INTO sources (id, kind, label, created_at, owner_user_id)
       VALUES (?, 'upload', 'Private library', ?, ?)
-    `).run(sourceId, new Date().toISOString(), reader.id);
+    `).run(sourceId, new Date().toISOString(), userId);
   }
   db.prepare("INSERT INTO managed_uploads (id, user_id, source_id, name, bytes, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
-    .run(id, reader.id, sourceId, filename, bytes, Date.now());
+    .run(id, userId, sourceId, filename, bytes, Date.now());
   try {
     await fs.mkdir(files.stage, { mode: 0o700 });
     const file = await fs.open(/*turbopackIgnore: true*/ files.partial, "wx", 0o600);
@@ -219,14 +226,24 @@ export async function importCompletedFile(
       await fs.realpath(/*turbopackIgnore: true*/ file) !== file || Date.now() - expected.mtimeMs < DOWNLOAD_SETTLE_MS) {
     throw new UploadProblem(409, "This download is still changing.");
   }
-  const handle = await fs.open(/*turbopackIgnore: true*/ file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   const sourceId = uploadSourceId(reader.id, destination);
+  return copyOriginal(reader.id, sourceId, file, expected, () => startUpload(reader, path.basename(file), expected.size, destination), authorized);
+}
+
+type OriginalIdentity = Pick<ImportRequest, "size" | "mtimeMs" | "dev" | "ino">;
+type ReviewedCopy = { sha256: string; onRecorded: (bookId: string) => void };
+
+async function copyOriginal(
+  userId: string, sourceId: string, file: string, expected: OriginalIdentity,
+  reserve: () => Promise<{ id: string }>, authorized: (sourceId: string) => boolean, review?: ReviewedCopy,
+): Promise<UploadResult> {
+  const handle = await fs.open(/*turbopackIgnore: true*/ file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   // Starting a private upload may have just created this reader's library.
-  const owner: Reader = { id: reader.id, sources: new Set([sourceId]) };
+  const owner: Reader = { id: userId, sources: new Set([sourceId]) };
   let id: string | undefined;
   try {
     if (!sameFile(await handle.stat({ bigint: true }), expected)) throw new UploadProblem(409, "This download is still changing.");
-    ({ id } = await startUpload(reader, path.basename(file), expected.size, destination));
+    ({ id } = await reserve());
     if (!authorized(sourceId)) throw new UploadProblem(403, "You no longer have access to that library.");
     await withUpload(owner, id, async (row) => {
       const { partial } = locations(row);
@@ -235,7 +252,7 @@ export async function importCompletedFile(
       const original = await fs.open(/*turbopackIgnore: true*/ partial, "r+");
       try { await original.sync(); } finally { await original.close(); }
     });
-    return await finishUpload(owner, id, authorized);
+    return await finishUpload(owner, id, authorized, review);
   } catch (error) {
     if (id) await discardUpload(owner, id).catch(() => undefined);
     throw error;
@@ -244,7 +261,26 @@ export async function importCompletedFile(
   }
 }
 
-export function finishUpload(reader: Reader, id: string, authorized: (sourceId: string) => boolean): Promise<UploadResult> {
+/** Copy an exact uploaded edition and record its delivery with the catalog write. */
+export async function copyReviewedUpload(
+  userId: string, destination: string, original: { sourceId: string; file: string; sha256: string; size: number },
+  authorized: (sourceId: string) => boolean, onRecorded: ReviewedCopy["onRecorded"],
+): Promise<UploadResult> {
+  const root = await fs.realpath(/*turbopackIgnore: true*/ path.join(dataDir(), "managed-books", original.sourceId));
+  const file = path.resolve(root, ...original.file.split("/"));
+  const relative = path.relative(root, file);
+  if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative) ||
+      await fs.realpath(/*turbopackIgnore: true*/ file) !== file) throw new UploadProblem(409, "The reviewed original is unavailable.");
+  const stat = await fs.lstat(/*turbopackIgnore: true*/ file, { bigint: true });
+  if (!stat.isFile() || Number(stat.size) !== original.size) throw new UploadProblem(409, "The reviewed original changed. Upload it again.");
+  const expected = { size: Number(stat.size), mtimeMs: Number(stat.mtimeMs), dev: String(stat.dev), ino: String(stat.ino) };
+  return copyOriginal(userId, destination, file, expected,
+    () => reserveUpload(userId, destination, path.basename(file), expected.size), authorized, { sha256: original.sha256, onRecorded });
+}
+
+export function finishUpload(
+  reader: Reader, id: string, authorized: (sourceId: string) => boolean, review?: ReviewedCopy,
+): Promise<UploadResult> {
   return withUpload(reader, id, async (row) => {
     if (row.book_id) return { bookId: row.book_id, duplicate: false };
     const db = database();
@@ -262,13 +298,17 @@ export function finishUpload(reader: Reader, id: string, authorized: (sourceId: 
     const hash = createHash("sha256");
     for await (const part of createReadStream(/*turbopackIgnore: true*/ original)) hash.update(part);
     const sha = hash.digest("hex");
+    if (review && sha !== review.sha256) throw new UploadProblem(409, "The reviewed original changed. Upload it again.");
     const duplicate = () => db.prepare(`
       SELECT e.book_id, b.withdrawn_at FROM editions e JOIN books b ON b.id = e.book_id
       WHERE e.source_id = ? AND e.sha256 = ?`).get(row.source_id, sha) as
       { book_id: string; withdrawn_at: string | null } | undefined;
     async function already(book: NonNullable<ReturnType<typeof duplicate>>, file: string, directory: string) {
       if (book.withdrawn_at) throw new WithdrawnUpload();
-      db.prepare("UPDATE managed_uploads SET book_id = ?, updated_at = ? WHERE id = ?").run(book.book_id, Date.now(), id);
+      transaction(db, () => {
+        db.prepare("UPDATE managed_uploads SET book_id = ?, updated_at = ? WHERE id = ?").run(book.book_id, Date.now(), id);
+        review?.onRecorded(book.book_id);
+      });
       await removeFile(file, directory);
       return { bookId: book.book_id, duplicate: true };
     }
@@ -288,7 +328,7 @@ export function finishUpload(reader: Reader, id: string, authorized: (sourceId: 
     if (raced) return already(raced, files.final, files.saved);
     try {
       const bookId = recordImport(db, row.source_id, `files/${id}/${row.name}`, sha, result.book, null, new Date().toISOString(),
-        { uploadId: id, size: row.bytes, mtimeMs: request.mtimeMs });
+        { uploadId: id, size: row.bytes, mtimeMs: request.mtimeMs, onRecorded: review?.onRecorded });
       return { bookId, duplicate: false };
     } catch (error) {
       if (error instanceof WithdrawnBookImport) throw new WithdrawnUpload();

@@ -15,6 +15,165 @@ function mockCoverArt(context: BrowserContext) {
 
 test.beforeEach(({ context }) => mockCoverArt(context));
 
+test("a reader requests a Discover book and an administrator can deliver privately or to Shared", async ({ page, browser }) => {
+  const title = "The Midnight Orchard";
+  const prose = "This copy went to the reader who requested it.";
+  const reader = await browser.newPage({ baseURL: BOOKS });
+  const stranger = await browser.newPage({ baseURL: BOOKS });
+  let originalBookId: string | null = null;
+  let sharedBookId: string | null = null;
+  for (const tab of [page, reader, stranger]) tab.setDefaultTimeout(10_000);
+  const signIn = async (name: string) => expect((await page.request.post(CONTROL + "/user/" + name)).status()).toBe(204);
+  const headers = async (tab: typeof page) => ({
+    Origin: BOOKS, "X-FireLight-Account": (await (await tab.request.get("/api/account")).json()).id,
+  });
+  try {
+    await signIn("catalog-request-reader");
+    await reader.goto("/?discover=home");
+    await reader.getByRole("button", { name: "Romance", exact: true }).click();
+    await reader.getByRole("button", { name: new RegExp(title) }).click();
+    await expect(reader.getByRole("button", { name: "Find releases" })).toHaveCount(0);
+    const requestBook = reader.getByRole("button", { name: "Request book", exact: true });
+    await expect(requestBook).toBeVisible();
+    await requestBook.click();
+    await expect(reader.getByText("Request sent to your administrator.", { exact: true })).toBeVisible();
+    await reader.goto("/?requests=1");
+    await expect(reader.getByRole("article", { name: title })).toContainText("Requested");
+    const requestView = await (await reader.request.get("/api/book-requests", { headers: await headers(reader) })).json();
+    const request = requestView.requests.find((item: { title: string }) => item.title === title);
+    expect(request).toBeTruthy();
+    expect((await reader.request.post("/api/book-requests", {
+      headers: await headers(reader), data: { action: "approve", id: request.id },
+    })).status()).toBe(403);
+
+    await signIn("test-owner");
+    await page.goto("/?requests=1");
+    const inbox = page.getByRole("article", { name: title });
+    const queued = () => page.request.get(CONTROL + "/books/queued").then((response) => response.json());
+    const before = await queued();
+    await expect(inbox.getByLabel("Add to")).toHaveValue("private");
+    await expect(inbox.getByRole("option", { name: "Shared library" })).toBeDisabled();
+    await inbox.getByRole("button", { name: "Approve and search" }).click();
+    const find = page.getByRole("dialog", { name: "Find books" });
+    await expect(find.getByRole("checkbox", { name: title + " (EPUB)" })).toBeVisible();
+    await expect(find.getByText("Downloads go to your Private library for review.")).toBeVisible();
+    expect(await queued()).toEqual(before);
+    await find.getByRole("button", { name: "Close", exact: true }).click();
+    const searchAgain = inbox.getByRole("button", { name: "Search releases", exact: true });
+    await expect(searchAgain).toBeFocused();
+    await searchAgain.click();
+    await page.locator(".fl-find-backdrop").click({ position: { x: 3, y: 3 } });
+    await expect(find).toHaveCount(0);
+    await expect(searchAgain).toBeFocused();
+
+    await page.getByRole("button", { name: "Library", exact: true }).click();
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Add books", exact: true }).click();
+    const add = page.getByRole("dialog", { name: "Add books" });
+    await add.getByLabel("Book files").setInputFiles({ name: title + ".txt", mimeType: "text/plain", buffer: Buffer.from(prose) });
+    const imported = page.waitForResponse((response) => response.url().endsWith("/api/books/add") &&
+      response.request().method() === "POST" && Boolean(response.request().postDataJSON()?.id));
+    await add.getByRole("button", { name: "Add to library" }).click();
+    await expect(add.getByRole("list")).toContainText("Added to Private.");
+    originalBookId = (await (await imported).json()).bookId;
+    await add.getByRole("button", { name: "Close", exact: true }).click();
+    await page.goto("/?requests=1");
+    const edition = inbox.getByLabel("Uploaded edition");
+    await edition.selectOption({ label: title + " · Private library" });
+    await inbox.getByRole("button", { name: "Deliver to reader" }).click();
+    await expect(inbox).toContainText("Available");
+    await page.screenshot({ path: "test-results/screens/discover-request-delivered.png" });
+
+    await signIn("catalog-request-reader");
+    await reader.goto("/?requests=1");
+    await reader.getByRole("article", { name: title }).getByRole("button", { name: "Read book" }).click();
+    await expect(reader.getByText(prose, { exact: true })).toBeVisible();
+    const bookId = new URL(reader.url()).searchParams.get("book");
+    expect(bookId).toBeTruthy();
+
+    await signIn("another-catalog-reader");
+    await stranger.goto("/?requests=1");
+    await expect(stranger.getByText("No requests yet.")).toBeVisible();
+    expect((await stranger.request.get("/api/books/" + bookId + "/chapters?numbers=1", { headers: await headers(stranger) })).status()).toBe(404);
+    await stranger.getByLabel("Book title", { exact: true }).fill(title);
+    await stranger.getByRole("button", { name: "Send request", exact: true }).click();
+    await expect(stranger.getByRole("article", { name: title })).toContainText("Requested");
+    await stranger.request.post(CONTROL + "/grant/another-catalog-reader/uploads_shared");
+    await stranger.request.post(CONTROL + "/grant/catalog-request-reader/uploads_shared");
+
+    await signIn("test-owner");
+    await page.goto("/?requests=1");
+    const sharedRequest = inbox.filter({ hasText: "another-catalog-reader" });
+    const destination = sharedRequest.getByLabel("Add to");
+    await destination.selectOption("shared");
+    await page.screenshot({ path: "test-results/screens/discover-request-destination.png" });
+    await sharedRequest.getByRole("button", { name: "Approve and search" }).click();
+    await expect(find).toBeVisible();
+    await find.getByRole("button", { name: "Close", exact: true }).click();
+    await page.reload();
+    await expect(destination).toHaveValue("shared");
+    const controlStyle = (element: HTMLElement) => {
+      const style = getComputedStyle(element);
+      return { height: element.offsetHeight, font: style.fontSize, radius: style.borderRadius };
+    };
+    const sharedEdition = sharedRequest.getByLabel("Uploaded edition");
+    expect(await destination.evaluate(controlStyle)).toEqual(await sharedEdition.evaluate(controlStyle));
+    await destination.focus();
+    await destination.selectOption("private");
+    await expect(sharedRequest.getByRole("button", { name: "Deliver to reader" })).toBeVisible();
+    await expect(destination).toBeFocused();
+    await destination.selectOption("shared");
+    await expect(sharedRequest.getByRole("button", { name: "Add to Shared library", exact: true })).toBeEnabled();
+    await sharedEdition.selectOption({ label: title + " · Private library" });
+    await sharedRequest.getByRole("button", { name: "Add to Shared library", exact: true }).click();
+    await expect(sharedRequest).toContainText("Available · Shared library");
+    await expect(sharedRequest.getByRole("button", { name: "Remove reader access" })).toHaveCount(0);
+    const fulfilled = await (await page.request.get("/api/book-requests", { headers: await headers(page) })).json();
+    const sharedId = fulfilled.requests.find((item: { reader: string }) => item.reader === "another-catalog-reader").id;
+    expect((await page.request.post("/api/book-requests", {
+      headers: await headers(page), data: { action: "revoke", id: sharedId },
+    })).status()).toBe(409);
+    await page.screenshot({ path: "test-results/screens/discover-request-shared.png" });
+
+    await signIn("another-catalog-reader");
+    await stranger.goto("/?requests=1");
+    await stranger.getByRole("article", { name: title }).getByRole("button", { name: "Read book" }).click();
+    await expect(stranger.getByText(prose, { exact: true })).toBeVisible();
+    sharedBookId = new URL(stranger.url()).searchParams.get("book");
+    expect(sharedBookId).toBeTruthy();
+    expect(sharedBookId).not.toBe(bookId);
+    await signIn("catalog-request-reader");
+    expect((await reader.request.get("/api/books/" + sharedBookId + "/chapters?numbers=1", { headers: await headers(reader) })).status()).toBe(200);
+    await page.request.post(CONTROL + "/revoke/another-catalog-reader/uploads_shared");
+    await signIn("another-catalog-reader");
+    await stranger.goto("/?requests=1");
+    await expect(stranger.getByRole("article", { name: title })).toContainText("Access limited");
+    await expect(stranger.getByRole("article", { name: title }).getByRole("button", { name: "Read book" })).toHaveCount(0);
+
+    await signIn("test-owner");
+    await page.goto("/?settings=readers");
+    const profile = page.getByRole("region", { name: "another-catalog-reader" });
+    await profile.getByLabel("Reader profile").selectOption("child");
+    await expect(page.getByText("Reader profile updated.", { exact: true })).toBeVisible();
+    await expect(profile.getByLabel("Age limit")).toHaveValue("10");
+    await signIn("another-catalog-reader");
+    await stranger.goto("/?requests=1");
+    expect((await stranger.request.get("/api/discover?home=yes", { headers: await headers(stranger) })).status()).toBe(403);
+    expect((await stranger.request.post("/api/book-requests", {
+      headers: await headers(stranger), data: { action: "create", catalogBookId: 1 },
+    })).status()).toBe(403);
+    await stranger.getByLabel("Book title", { exact: true }).fill("A family book requested by title");
+    await stranger.getByRole("button", { name: "Send request", exact: true }).click();
+    await expect(stranger.getByRole("article", { name: "A family book requested by title" })).toContainText("Requested");
+  } finally {
+    await signIn("test-owner");
+    for (const book of [originalBookId, sharedBookId]) if (book) {
+      expect((await page.request.post("/api/books/" + book + "/withdraw", { headers: await headers(page) })).status()).toBe(200);
+    }
+    await Promise.all([reader.close(), stranger.close()]);
+  }
+});
+
 test("genre and featured list browsing open book details and the existing release search", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("button", { name: /^The PDF Fixture, / })).toBeVisible();
@@ -64,7 +223,7 @@ test("genre and featured list browsing open book details and the existing releas
   await expect(nav).toBeHidden();
   await page.setViewportSize({ width: 1024, height: 820 });
   await expect(nav).toBeVisible();
-  await expect(nav.getByRole("button", { name: "Browse", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(nav.getByRole("button", { name: "Overview", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(nav.getByRole("button", { name: "Genres", exact: true })).toHaveCount(0);
   await page.setViewportSize({ width: 1280, height: 900 });
   await nav.getByRole("button", { name: "Lists & prompts" }).click();
@@ -79,7 +238,7 @@ test("genre and featured list browsing open book details and the existing releas
 
   await page.goto("/?discover=genres");
   await expect(browse.getByRole("button", { name: "Romance", exact: true })).toBeVisible();
-  await expect(nav.getByRole("button", { name: "Browse", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(nav.getByRole("button", { name: "Overview", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("region", { name: "Trending", exact: true })).toBeVisible();
   await page.screenshot({ path: "test-results/screens/discover-browse-desktop.png" });
 });
@@ -89,6 +248,7 @@ test("featured lists and popular collections use the existing phone and desktop 
   const preview = page.getByRole("region", { name: "Featured lists" });
   const rows = preview.locator(".fl-suggestion-row:visible");
   const seeAll = preview.getByRole("button", { name: "See all lists and reader prompts" });
+  await page.getByRole("searchbox", { name: "Search catalog" }).focus();
   const picker = page.getByRole("combobox", { name: "Search by" });
   await expect(rows).toHaveCount(2);
   await expect(rows.first()).toHaveCSS("min-height", "44px");
@@ -109,7 +269,8 @@ test("featured lists and popular collections use the existing phone and desktop 
   const search = page.getByRole("searchbox", { name: "Search catalog" });
   expect(await search.evaluate((field) => {
     const form = field.closest("form")!;
-    return field.getBoundingClientRect().width === form.clientWidth && form.scrollWidth === form.clientWidth;
+    const row = form.closest(".fl-browse-header-row")!;
+    return field.clientWidth > 0 && row.scrollWidth === row.clientWidth;
   })).toBe(true);
   await smallFont.evaluate((style) => style.parentNode?.removeChild(style));
   await picker.selectOption("book");
@@ -144,6 +305,7 @@ test("featured lists and popular collections use the existing phone and desktop 
 test("public list and prompt search preserves rank and hides unavailable collections", async ({ page }) => {
   await page.goto("/?discover=home");
   const query = page.getByRole("searchbox", { name: "Search catalog" });
+  await query.focus();
   const kind = page.getByRole("combobox", { name: "Search by" });
   await kind.selectOption("list");
   await query.fill("cozy mystery");
@@ -159,6 +321,7 @@ test("public list and prompt search preserves rank and hides unavailable collect
   await expect(page.getByText(/no longer publicly available/)).toBeVisible();
   await expect(page.getByRole("button", { name: /The Orchard Trilogy/ })).toHaveCount(0);
 
+  await query.focus();
   await kind.selectOption("prompt");
   await query.fill("standalone fantasy");
   await query.press("Enter");
@@ -225,7 +388,7 @@ test("Discover remembers its layout and displays covers with cloth fallbacks", a
   await expect(trend.getByRole("button", { name: /Moon Over the River/ }).locator(".fl-cover-title")).toHaveCSS("visibility", "visible");
   await page.screenshot({ path: "test-results/screens/discover-art-phone.png" });
 
-  await trend.getByRole("button", { name: "Cover view. Switch to list view" }).click();
+  await page.getByRole("button", { name: "Cover view. Switch to list view" }).click();
   await expect(book).toHaveClass(/fl-list-book/);
   expect(await book.locator(".fl-list-cover").evaluate(geometry)).toEqual(thumbSize);
   await expect(image).toHaveCSS("opacity", "1");
@@ -274,7 +437,7 @@ test("Discover fills two cover rows on wider layouts and keeps compact phone pre
   await page.getByRole("button", { name: "Back", exact: true }).click();
   await expect(book).toBeFocused();
 
-  const layout = trending.getByRole("button", { name: "Cover view. Switch to list view" });
+  const layout = page.getByRole("button", { name: "Cover view. Switch to list view" });
   await layout.click();
   await expect(trending.locator(".fl-discover-row")).toHaveCount(8);
   await expect(recent.locator(".fl-discover-row")).toHaveCount(8);
@@ -317,6 +480,57 @@ test("Discover opens from both entry points and restores a browsed list", async 
   await page.getByRole("button", { name: "Last 90 days" }).click();
   await expect(page.getByRole("button", { name: "Last 90 days" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByRole("button", { name: /Earlier Than Autumn/ })).toBeVisible();
+});
+
+test("Discover cleans catalog titles and retries empty release searches with the title alone", async ({ page }) => {
+  await page.goto("/?discover=home");
+  const catalog = page.getByRole("searchbox", { name: "Search catalog" });
+  const dialog = page.getByRole("dialog", { name: "Find books" });
+  const field = dialog.getByRole("searchbox", { name: "Title or author" });
+  const find = page.getByRole("button", { name: "Find releases", exact: true });
+  const queries = async (): Promise<string[]> => (await page.request.get(CONTROL + "/books/queries")).json();
+  const queued = async () => (await page.request.get(CONTROL + "/books/queued")).json();
+  const before = await queued();
+  const start = (await queries()).length;
+
+  await catalog.fill("I,Robot");
+  await catalog.press("Enter");
+  await page.getByRole("button", { name: /I,Robot/ }).click();
+  await find.click();
+  await expect(dialog.getByRole("checkbox", { name: "I, Robot (EPUB)" })).toBeVisible();
+  await expect(field).toHaveValue("I Robot Isaac Asimov");
+  expect((await queries()).slice(start)).toEqual(["I Robot Isaac Asimov"]);
+
+  await field.fill("I,Robot");
+  await field.press("Enter");
+  await expect(dialog.getByText("No ebook releases found.")).toBeVisible();
+  await expect(field).toHaveValue("I,Robot");
+  expect((await queries()).slice(start)).toEqual(["I Robot Isaac Asimov", "I,Robot"]);
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(dialog).toHaveCount(0);
+  await expect(find).toBeFocused();
+
+  await page.goto("/?discover=home");
+  await catalog.fill("The Summer I Turned Pretty");
+  await catalog.press("Enter");
+  await page.getByRole("button", { name: /The Summer I Turned Pretty/ }).click();
+  await find.click();
+  await expect(dialog.getByRole("alert")).toHaveText("Couldn’t search NZBHydra2. Try again shortly.");
+  await expect(field).toHaveValue("The Summer I Turned Pretty Amazon Exclusive Edition Jenny Han");
+  await dialog.getByRole("button", { name: "Search", exact: true }).click();
+  await expect(dialog.getByRole("checkbox", { name: "The Summer I Turned Pretty (EPUB)" })).toBeVisible();
+  await expect(dialog.getByRole("checkbox")).toHaveCount(1);
+  await expect(field).toHaveValue("The Summer I Turned Pretty");
+  expect((await queries()).slice(start)).toEqual([
+    "I Robot Isaac Asimov", "I,Robot",
+    "The Summer I Turned Pretty Amazon Exclusive Edition Jenny Han", "The Summer I Turned Pretty",
+    "The Summer I Turned Pretty Amazon Exclusive Edition Jenny Han", "The Summer I Turned Pretty",
+  ]);
+  await expect(dialog.getByRole("button", { name: "Send to SABnzbd" })).toBeDisabled();
+  await page.locator(".fl-find-backdrop").tap({ position: { x: 4, y: 4 } });
+  await expect(dialog).toHaveCount(0);
+  await expect(find).toBeFocused();
+  expect(await queued()).toEqual(before);
 });
 
 test("catalog details, release search and Saved work across browsers and offline", async ({ page, browser }) => {
@@ -378,6 +592,7 @@ test("catalog details, release search and Saved work across browsers and offline
 test("author and series catalog matches open their book lists", async ({ page }) => {
   await page.goto("/?discover=home");
   const query = page.getByRole("searchbox", { name: "Search catalog" });
+  await query.focus();
   const kind = page.getByRole("combobox", { name: "Search by" });
   await kind.selectOption("author");
   await query.fill("Ada");
@@ -385,6 +600,7 @@ test("author and series catalog matches open their book lists", async ({ page })
   await page.getByRole("button", { name: "Ada Quill", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Ada Quill" })).toBeVisible();
   await expect(page.getByRole("button", { name: /The Midnight Orchard/ })).toBeVisible();
+  await query.focus();
   await kind.selectOption("series");
   await query.fill("Orchard");
   await query.press("Enter");
@@ -472,4 +688,26 @@ test.describe("catalog and release responses", () => {
     await releases.getByRole("button", { name: "Close" }).click();
     await expect(releases).toHaveCount(0);
   });
+});
+
+test("Discover searches confirmed audiobook editions separately from ebooks", async ({ page }) => {
+  await page.goto("/?discover=audiobooks");
+  await expect(page.getByRole("region", { name: "Browse by genre" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Trending", exact: true }).getByRole("button", { name: /The Audio Orchard/ })).toBeVisible();
+  const query = page.getByRole("searchbox", { name: "Search catalog" });
+  await expect(page.getByRole("button", { name: "Audiobooks. Switch to All" })).toBeVisible();
+  await query.focus();
+  await expect(page.getByRole("combobox", { name: "Search by" })).toHaveValue("book");
+  await query.fill("Midnight");
+  await query.press("Enter");
+  await expect(page.getByRole("heading", { name: "Audiobook results" })).toBeVisible();
+  await page.getByRole("button", { name: /The Midnight Orchard.*Audiobook edition/ }).click();
+  await expect(page.getByText("Audiobook edition · 480 min")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Listen in FireLight" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Find releases" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Back", exact: true }).click();
+  await query.fill("Catalog");
+  await query.press("Enter");
+  await expect(page.getByText("No matches on this page.")).toBeVisible();
+  await expect(page.getByRole("button", { name: /Catalog Book 01/ })).toHaveCount(0);
 });

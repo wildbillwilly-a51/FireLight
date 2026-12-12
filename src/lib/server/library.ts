@@ -15,6 +15,7 @@ import { openDatabase, type Database } from "../db/database.ts";
 import { SourceRunners, waitAtMost, type RunnerSpec, type Trigger } from "../library/runners.ts";
 import { registerSource, syncLibrary } from "../library/sync.ts";
 import { FixtureSource } from "../sources/fixture-source.ts";
+import { refreshAudiobookDownloads } from "./audiobook-downloads.ts";
 import { refreshCompletedDownloads } from "./book-downloads.ts";
 import {
   databaseFile,
@@ -97,10 +98,12 @@ function state(): State {
   const tick = setInterval(() => {
     void runners.refresh("background");
     void refreshCompletedDownloads();
+    void refreshAudiobookDownloads(db);
   }, 60_000);
   tick.unref?.();
   void runners.refresh("background");
   void refreshCompletedDownloads();
+  void refreshAudiobookDownloads(db);
   return globalState.__firelight;
 }
 
@@ -154,8 +157,10 @@ export function ownedBookKeys(visible: Visible): Set<string> {
 
 /** Starts due syncs. With `waitMs`, resolves when they finish or after that long. Never throws. */
 export async function refreshLibrary(options: { trigger?: Trigger; waitMs?: number } = {}): Promise<void> {
-  const running = state().runners.refresh(options.trigger ?? "open");
+  const { db, runners } = state();
+  const running = runners.refresh(options.trigger ?? "open");
   const refreshed = options.trigger === "refresh" ? Promise.all([running, refreshCompletedDownloads()]) : running;
+  if (options.trigger === "refresh") void refreshAudiobookDownloads(db);
   if (options.waitMs !== undefined) await waitAtMost(refreshed, options.waitMs);
 }
 

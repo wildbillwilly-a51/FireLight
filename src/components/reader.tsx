@@ -5,8 +5,8 @@
 // anchor. A display change that moves line breaks re-opens the view at that
 // anchor. Bookmarks, contents and another device's newer place live here too.
 
-import { Bookmark as BookmarkIcon, BookOpen, ChevronLeft, Columns2, List, RectangleVertical, ScrollText } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { Bookmark as BookmarkIcon, BookOpen, ChevronLeft, Columns2, List, RectangleVertical, ScrollText, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { device } from "@/lib/client/device.ts";
 import { chaptersOf, type StoredChapter } from "@/lib/client/idb.ts";
 import {
@@ -25,7 +25,7 @@ import {
 import {
   anchorAtFraction,
   bookProgress,
-  placeAtProgress,
+  chapterSeekAnchor,
   resolveAnchor,
   translateAnchor,
   withBookPlace,
@@ -38,6 +38,7 @@ import {
   fontOf,
   layoutKey,
   readerStyle,
+  readingContrast,
   readingTheme,
   readSettings,
   SPREAD_QUERY,
@@ -45,7 +46,7 @@ import {
   type ReaderSettings,
   type ReadingTheme,
 } from "@/lib/reader/settings.ts";
-import { onBeforeStop } from "@/lib/client/account.ts";
+import { onBeforeStop, signInHref } from "@/lib/client/account.ts";
 import { Prompt } from "./prompt.tsx";
 import { RemoveBookPrompt } from "./remove-book.tsx";
 import { parse } from "./reader/chapter.tsx";
@@ -99,6 +100,7 @@ export function Reader({
   onTheme,
   onBack,
   onOpen,
+  onReading,
 }: {
   bookId: string;
   view: Snapshot;
@@ -107,10 +109,15 @@ export function Reader({
   onTheme: (theme: "light" | "dark") => void;
   onBack: () => void;
   onOpen: (bookId: string) => void;
+  onReading: (bookId: string, resumed: boolean) => Promise<void>;
 }) {
   const [chapters, setChapters] = useState<StoredChapter[] | null>(null);
   const [download, setDownload] = useState<"pending" | "done" | "failed">("pending");
   const [settings, setSettings] = useState<ReaderSettings>(readSettings);
+  const latestSettings = useRef(settings);
+  const fontRequest = useRef(0);
+  const pageTheme = readingTheme(settings, theme);
+  const contrast = readingContrast(settings, pageTheme);
   /** The place to re-open at after a mode or size change (undefined: the saved place). */
   const [resume, setResume] = useState<Anchor | null | undefined>(undefined);
   const [place, setPlace] = useState<Anchor | null>(null);
@@ -126,9 +133,15 @@ export function Reader({
   /** Counts jumps from the slider: each one re-opens the view at the new place. */
   const [jumps, setJumps] = useState(0);
   const current = useRef<Anchor | null>(null);
+  const tracking = useRef(false);
+  const resumed = useRef(view.positions.has(bookId) || view.others.some((anchor) => anchor.book === bookId));
   const userMoved = useRef(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const viewHandle = useRef<ViewHandle>(null);
+  const reader = useRef<HTMLDivElement>(null);
+  const topControls = useRef<HTMLDivElement>(null);
+  const controlsOpenedByKeyboard = useRef(false);
+  const getTopControlsHeight = useCallback(() => topControls.current?.offsetHeight ?? 0, []);
 
   const located = locateBook(view, bookId);
   const book = located?.book ?? null;
@@ -159,16 +172,27 @@ export function Reader({
     return () => setOpenBook(null);
   }, [bookId]);
 
-  // The page behind the reader takes the reading colour (globals.css), so a
-  // strip iOS keeps below a Home Screen app matches the book, not the library.
-  const pageTheme = readingTheme(settings, theme);
-  useEffect(() => {
+  // Apply the active palette before paint. Keep the library preference intact.
+  useLayoutEffect(() => {
     const root = document.documentElement;
     root.dataset.readingTheme = pageTheme;
+    const pageColor = getComputedStyle(root).backgroundColor;
+    // Browsers that honor theme-color can tint their bars even when the
+    // operating system's appearance differs from the reader's palette.
+    const themeColors = Array.from(document.querySelectorAll<HTMLMetaElement>('meta[name="theme-color"]'), (meta) => ({
+      meta,
+      previous: meta.content,
+    }));
+    for (const { meta } of themeColors) meta.content = pageColor;
     return () => {
       delete root.dataset.readingTheme;
+      for (const { meta, previous } of themeColors) meta.content = previous;
     };
   }, [pageTheme]);
+
+  useEffect(() => () => {
+    fontRequest.current += 1;
+  }, []);
 
   // Opening a book downloads it (a sample library book: its whole series) and clears its "new" badge.
   // Keyed on the book and its chapter count, not the book object: every sync
@@ -221,10 +245,20 @@ export function Reader({
   /* eslint-enable react-hooks/preserve-manual-memoization */
   // A place kept across a re-layout carries its revision, so a new edition installed meanwhile still finds it.
   const start = resume !== undefined ? translate(resume) : (saved ?? firstPlace);
-  const offline = view.phase === "offline" || view.phase === "unreachable";
+  const signedOut = view.phase === "signed-out";
+  const offline = view.phase === "offline" || view.phase === "unreachable" || signedOut;
   const downloaded = retained ? "done" : download;
   // Open once the saved place's chapter is here (or it never will be).
   const canOpen = numbers.length > 0 && (!start || parsed.has(start.chapter) || downloaded !== "pending" || offline);
+
+  const closeControls = useCallback((returnToTrigger = true) => {
+    const selector = returnToTrigger && controlsOpenedByKeyboard.current
+      ? "[data-reader-controls-trigger]"
+      : ".fl-page-frame, .fl-reader-scroll";
+    reader.current?.querySelector<HTMLElement>(selector)?.focus({ preventScroll: true });
+    controlsOpenedByKeyboard.current = false;
+    setControls(false);
+  }, []);
 
   const onPlace = useCallback((anchor: Anchor, byUser: boolean) => {
     current.current = anchor;
@@ -232,11 +266,18 @@ export function Reader({
     if (!byUser) return;
     userMoved.current = true;
     // Reading on (a page turn or a scroll) hides the controls, as in the mockup.
-    setControls(false);
+    if (document.activeElement?.closest("[data-reader-controls]")) closeControls(false);
+    else setControls(false);
     clearTimeout(saveTimer.current);
     // Saved on every page turn, and when scrolling pauses.
     saveTimer.current = setTimeout(() => void saveReadingPlace(decorate.current(anchor)), anchor.mode === "pages" ? 250 : 700);
-  }, []);
+  }, [closeControls]);
+
+  const readForward = useCallback(() => {
+    if (tracking.current) return;
+    tracking.current = true;
+    void onReading(bookId, resumed.current).catch(() => { tracking.current = false; });
+  }, [bookId, onReading]);
 
   const onPage = useCallback((info: PageInfo) => {
     setPage((previous) =>
@@ -251,9 +292,25 @@ export function Reader({
     );
   }, []);
 
-  const onToggleControls = useCallback(() => {
-    setControls((value) => !value);
+  const openControls = useCallback((byKeyboard = false) => {
+    controlsOpenedByKeyboard.current = byKeyboard;
+    setControls(true);
   }, []);
+
+  const focusCloseOnOpen = useCallback((button: HTMLButtonElement | null) => {
+    if (button && controlsOpenedByKeyboard.current) button.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    if (!controls) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      event.preventDefault();
+      closeControls();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [closeControls, controls]);
 
   // Leaving or hiding the app saves the place immediately.
   useEffect(() => {
@@ -310,40 +367,49 @@ export function Reader({
 
   /** Applies new settings. A change to how lines break re-opens the view at the current place. */
   const apply = (next: ReaderSettings) => {
-    if (layoutKey(next) !== layoutKey(settings)) {
+    const previous = latestSettings.current;
+    if (layoutKey(next) !== layoutKey(previous)) {
       setResume(current.current ? decorate.current(current.current) : start);
-      if (next.mode !== settings.mode) setPage(null);
+      if (next.mode !== previous.mode) setPage(null);
     }
+    latestSettings.current = next;
     setSettings(next);
     writeSettings(next);
   };
 
   const change = (patch: Partial<ReaderSettings>) => {
-    const next = { ...settings, ...patch };
-    // Measure only once the new font is here, so pages are counted in it.
-    if (next.font !== settings.font) void loadFont(fontOf(next).family).then(() => apply(next));
-    else apply(next);
+    const next = { ...latestSettings.current, ...patch };
+    if (patch.font === undefined) {
+      apply(next);
+      return;
+    }
+
+    const request = ++fontRequest.current;
+    if (patch.font === latestSettings.current.font) return;
+    // Wait for the selected face, then merge the font into the settings in use.
+    // A newer font pick supersedes this one.
+    void loadFont(fontOf(next).family).then(() => {
+      if (request === fontRequest.current) apply({ ...latestSettings.current, font: next.font });
+    });
   };
 
   // No notice after switching: the reader's line is simply still there (owner, 2026-11-13).
   const switchMode = (mode: ReadingMode) => {
     if (mode === settings.mode) return;
-    apply({ ...settings, mode });
+    change({ mode });
     setControls(false);
   };
 
   // Light and Dark are the app's theme, so the library and the reader always agree;
-  // Sepia and Black are the reader's own.
+  // The other palettes belong to the open book.
   const pickTheme = (picked: ReadingTheme) => {
     if (picked === "light" || picked === "dark") {
       onTheme(picked);
-      if (settings.theme !== null) change({ theme: null });
+      if (latestSettings.current.theme !== null) change({ theme: null });
     } else change({ theme: picked });
   };
 
   const openSheet = (which: "display" | "contents" | "bookmarks") => {
-    // The display menu drops down from the top bar's "Aa", so the bar stays.
-    if (which !== "display") setControls(false);
     setSheet(which);
   };
 
@@ -397,39 +463,33 @@ export function Reader({
     void removeBookmark(mark);
   };
 
-  /** Opens the book at a share of it, chosen on the position slider. */
-  const seek = (progress: number) => {
-    if (!book || !numbers.length) return;
-    const target = placeAtProgress(book.chapters, progress);
-    if (!target) return;
-    // A chapter not downloaded yet: the nearest one that is.
-    let number = target.chapter;
-    let fraction = target.fraction;
-    if (!parsed.has(number)) {
-      const nearest = numbers.reduce((best, n) => (Math.abs(n - number) < Math.abs(best - number) ? n : best), numbers[0]);
-      fraction = nearest < number ? 1 : 0;
-      number = nearest;
-    }
-    const me = device();
-    jumpTo(anchorAtFraction(parsed.get(number)!, fraction, { book: bookId, device: me.id, deviceLabel: me.label, mode: settings.mode }), true);
-  };
-
   const pages = settings.mode === "pages";
   const wide = useWideLandscape();
   const columns = pages && wide && settings.spread ? 2 : 1;
   const atEnd = pages && page?.chapter === END;
+  const activeChapter = place && !atEnd && (!pages || !page || page.chapter === place.chapter) ? parsed.get(place.chapter) : undefined;
+
+  const seek = (fraction: number) => {
+    if (!activeChapter) return;
+    const me = device();
+    jumpTo(chapterSeekAnchor(activeChapter, fraction, { book: bookId, device: me.id, deviceLabel: me.label, mode: settings.mode }), true);
+  };
+
+  const missingChapters = Boolean(book && chapters && book.chapters.length > chapters.length);
+  const cachedEnd = !view.syncedThisVisit || offline || view.phase === "error" || missingChapters;
+  const endLabel = cachedEnd ? "Last downloaded chapter" : "End of book";
   const numbersShown = page ? pageNumbers(page) : null;
   const progress = book ? bookProgress(book.chapters, place) : 0;
   const percent = Math.round(progress * 100);
   const chapterTitle = place ? (parsed.get(place.chapter)?.title ?? `Chapter ${place.chapter}`) : "";
-  const pageLabel = atEnd ? "End of book" : page && numbersShown ? `Chapter ${page.chapter} · ${numbersShown.shown} of ${numbersShown.total}` : "";
+  const pageLabel = atEnd ? endLabel : page && numbersShown ? `Chapter ${page.chapter} · ${numbersShown.shown} of ${numbersShown.total}` : "";
   const words = place ? (book?.chapters.find((chapter) => chapter.number === place.chapter)?.words ?? 0) : 0;
   const minutes = place && !atEnd ? minutesLeft(words, place.fraction) : 0;
   const missing = book && chapters !== null && chapters.length === 0;
   // Page view also shows the page in the chapter (owner, 2026-11-13). "Ch"
   // keeps it beside the footer's buttons on a phone.
   const footLabel = atEnd
-    ? "End of book"
+    ? (cachedEnd ? "Saved copy" : endLabel)
     : place && pages && page && numbersShown && page.chapter === place.chapter
       ? `Ch ${place.chapter} · ${numbersShown.shown}/${numbersShown.total} · ${percent}%`
       : place
@@ -467,18 +527,35 @@ export function Reader({
     if (offer) void dismissOtherPlace(bookId, offer.key);
   }, [bookId, offer]);
 
-  // A tap on the footer (but not on its buttons or the open panel) shows or
-  // hides the position panel, like a tap in the middle of the page.
-  const onFooterClick = (event: React.MouseEvent) => {
-    if ((event.target as HTMLElement).closest("[data-footer-action], .fl-position-panel")) return;
-    onToggleControls();
+  const onOutsideControls = (event: React.MouseEvent) => {
+    if (!controls || sheet || removingBook || showOffer) return;
+    if ((event.target as Element).closest("[data-reader-controls]")) return;
+    // The tap dismisses the controls without also turning a page or following a link.
+    event.preventDefault();
+    event.stopPropagation();
+    closeControls();
   };
 
+  const signIn = (event: React.MouseEvent<HTMLAnchorElement>) => {
+    const anchor = current.current;
+    if (!anchor || !userMoved.current || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    clearTimeout(saveTimer.current);
+    const href = event.currentTarget.href;
+    // Finish the local save before leaving for the sign-in portal.
+    void saveReadingPlace(decorate.current(anchor)).catch(() => undefined).then(() => location.assign(href));
+  };
   const end =
     book && chapters?.length ? (
       <div className="fl-book-end">
-        <div className="fl-chapter-label">END OF {book.title.toUpperCase()}</div>
-        {book.chapters.length > chapters.length ? <p className="fl-muted-small">More chapters are downloading.</p> : null}
+        <div className="fl-chapter-label">{cachedEnd ? "LAST DOWNLOADED CHAPTER" : `END OF ${book.title.toUpperCase()}`}</div>
+        {signedOut ? (
+          <a className="fl-primary" href={signInHref(bookId)} onClick={signIn}>Sign in to check for new chapters</a>
+        ) : offline ? (
+          <p className="fl-muted-small">Connect to FireLight to check for new chapters.</p>
+        ) : missingChapters && view.phase === "syncing" ? (
+          <p className="fl-muted-small">More chapters are downloading.</p>
+        ) : null}
         {located?.next ? (
           <button type="button" className="fl-primary" onClick={() => onOpen(located.next!.id)}>
             Next in series: {located.next.title}
@@ -502,12 +579,25 @@ export function Reader({
         end={end}
         atEnd={atEnd}
         onPlace={onPlace}
+        onReadForward={readForward}
         onPage={onPage}
-        onToggleControls={onToggleControls}
+        onOpenControls={openControls}
         columns={columns}
       />
     ) : (
-      <ScrollView key={key} ref={viewHandle} parsed={parsed} numbers={numbers} start={start} bookId={bookId} end={end} onPlace={onPlace} onToggleControls={onToggleControls} />
+      <ScrollView
+        key={key}
+        ref={viewHandle}
+        parsed={parsed}
+        numbers={numbers}
+        start={start}
+        bookId={bookId}
+        end={end}
+        getTopControlsHeight={getTopControlsHeight}
+        onPlace={onPlace}
+        onReadForward={readForward}
+        onOpenControls={openControls}
+      />
     );
   } else if (book && canOpen) {
     // Waiting a moment for the reading font.
@@ -521,12 +611,17 @@ export function Reader({
               ? "This book is not in your library."
               : retained && missing
                 ? "This book was removed from the books folder and isn’t on this device."
-              : missing && offline
+                : missing && signedOut
+                  ? <>This book isn’t on this device yet. <a href={signInHref(bookId)}>Sign in to download it</a>.</>
+                : missing && offline
                 ? "This book isn’t on this device yet. Connect to the internet to download it."
                 : downloaded === "failed"
                   ? "This book could not be downloaded. Try again shortly."
                   : "Downloading this book…"}
           </p>
+          <button type="button" className="fl-text-button" onClick={onBack}>
+            <ChevronLeft size={16} strokeWidth={1.75} aria-hidden /> Library
+          </button>
         </article>
       </div>
     );
@@ -534,22 +629,24 @@ export function Reader({
 
   return (
     <div
+      ref={reader}
       className={pages ? "fl-reader fl-reader-pages" : "fl-reader"}
-      data-reading-theme={readingTheme(settings, theme)}
-      data-contrast={settings.high ? "high" : undefined}
+      data-reading-theme={pageTheme}
+      data-contrast={contrast === "standard" ? undefined : contrast}
       data-mode={settings.mode}
       data-place={place ? `${place.chapter}:${place.paragraph}:${place.offset}` : undefined}
       data-page={pages && page ? `${page.chapter}:${page.page + 1}:${page.pages}` : undefined}
       style={readerStyle(settings) as React.CSSProperties}
+      onClickCapture={onOutsideControls}
     >
-      {!pages ? <div className="fl-reader-progress" style={{ width: `${percent}%` }} aria-hidden /> : null}
+      {controls && !pages ? <div className="fl-reader-progress" style={{ width: `${percent}%` }} aria-hidden /> : null}
       {marked.length ? (
         <svg className="fl-ribbon" width="22" height="34" viewBox="0 0 22 34" role="img" aria-label="This page is bookmarked">
           <path d="M0 0h22v34l-11-8-11 8z" />
         </svg>
       ) : null}
       {controls ? (
-        <div className="fl-reader-top">
+        <div ref={topControls} className="fl-reader-top" data-reader-controls>
           <button type="button" className="fl-icon-button" aria-label="Back to library" onClick={onBack}>
             <ChevronLeft size={22} strokeWidth={1.75} aria-hidden />
           </button>
@@ -573,51 +670,62 @@ export function Reader({
           >
             <BookmarkIcon size={20} strokeWidth={1.75} fill={marked.length ? "currentColor" : "none"} aria-hidden />
           </button>
+          <button
+            ref={focusCloseOnOpen}
+            type="button"
+            className="fl-icon-button"
+            aria-label="Close reading controls"
+            onClick={() => closeControls()}
+          >
+            <X size={20} strokeWidth={1.75} aria-hidden />
+          </button>
         </div>
       ) : null}
 
       {body}
 
-      <footer className="fl-reader-bottom" onClick={onFooterClick}>
-        {controls && book ? (
-          <div className="fl-position-panel">
-            <div className="fl-position-row">
-              <span>{pages ? pageLabel : chapterTitle}</span>
-              <span>{percent}% of book</span>
-            </div>
-            <PositionSlider value={progress} chapters={book.chapters} onSeek={seek} />
-            <div className="fl-position-row">
-              <span>{minutes ? `About ${minutes} min left in chapter` : ""}</span>
-            </div>
-          </div>
-        ) : null}
-        <div className="fl-reader-bottom-row">
-          <button type="button" className="fl-text-button" data-footer-action onClick={onBack}>
-            <ChevronLeft size={16} strokeWidth={1.75} aria-hidden /> Library
-          </button>
-          <button type="button" className="fl-text-button" data-footer-action onClick={() => switchMode(pages ? "scroll" : "pages")}>
-            {pages ? <ScrollText size={16} strokeWidth={1.75} aria-hidden /> : <BookOpen size={16} strokeWidth={1.75} aria-hidden />}
-            {pages ? "Switch to scroll" : "Switch to pages"}
-          </button>
-          {pages && wide ? (
-            // Wide landscape screens only: one narrow page, or two side by side.
-            <div className="fl-spread-toggle" role="group" aria-label="Pages on screen" data-footer-action>
-              <button type="button" aria-pressed={!settings.spread} onClick={() => change({ spread: false })}>
-                <RectangleVertical size={15} strokeWidth={1.75} aria-hidden /> One page
-              </button>
-              <button type="button" aria-pressed={settings.spread} onClick={() => change({ spread: true })}>
-                <Columns2 size={15} strokeWidth={1.75} aria-hidden /> Two pages
-              </button>
+      {controls ? (
+        <footer className="fl-reader-bottom" data-reader-controls>
+          {book ? (
+            <div className="fl-position-panel">
+              <div className="fl-position-row">
+                <span>{pages ? pageLabel : chapterTitle}</span>
+                {place ? <span>{Math.round(place.fraction * 100)}% of chapter</span> : null}
+              </div>
+              {activeChapter && place ? (
+                <PositionSlider key={activeChapter.number} value={place.fraction} onSeek={seek} />
+              ) : null}
+              <div className="fl-position-row">
+                <span>{minutes ? `About ${minutes} min left in chapter` : ""}</span>
+              </div>
             </div>
           ) : null}
-          <button type="button" className="fl-reader-bottom-place" aria-label="Reading position" aria-expanded={controls}>
-            {footLabel}
-          </button>
-        </div>
-      </footer>
+          <div className="fl-reader-bottom-row">
+            <button type="button" className="fl-text-button" onClick={onBack}>
+              <ChevronLeft size={16} strokeWidth={1.75} aria-hidden /> Library
+            </button>
+            <button type="button" className="fl-text-button" onClick={() => switchMode(pages ? "scroll" : "pages")}>
+              {pages ? <ScrollText size={16} strokeWidth={1.75} aria-hidden /> : <BookOpen size={16} strokeWidth={1.75} aria-hidden />}
+              {pages ? "Switch to scroll" : "Switch to pages"}
+            </button>
+            {pages && wide ? (
+              // Wide landscape screens only: one narrow page, or two side by side.
+              <div className="fl-spread-toggle" role="group" aria-label="Pages on screen">
+                <button type="button" aria-pressed={!settings.spread} onClick={() => change({ spread: false })}>
+                  <RectangleVertical size={15} strokeWidth={1.75} aria-hidden /> One page
+                </button>
+                <button type="button" aria-pressed={settings.spread} onClick={() => change({ spread: true })}>
+                  <Columns2 size={15} strokeWidth={1.75} aria-hidden /> Two pages
+                </button>
+              </div>
+            ) : null}
+            <span className="fl-reader-bottom-place">{footLabel}</span>
+          </div>
+        </footer>
+      ) : null}
 
       {sheet === "display" ? (
-        <DisplayMenu settings={settings} theme={readingTheme(settings, theme)} onChange={change} onTheme={pickTheme} onClose={closeSheet} />
+        <DisplayMenu settings={settings} theme={pageTheme} onChange={change} onTheme={pickTheme} onClose={closeSheet} />
       ) : null}
 
       {(sheet === "contents" || sheet === "bookmarks") && book && located ? (

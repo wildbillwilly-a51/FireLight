@@ -2,10 +2,11 @@
 
 import { ChevronRight, Search } from "lucide-react";
 import { useEffect, useEffectEvent, useRef, useState } from "react";
+import type { AudiobookDownload } from "@/lib/audiobook-downloads.ts";
 import type { BookDiscovery, BookSuggestion, BookSuggestions } from "@/lib/book-suggestions.ts";
 import type { BookDestination } from "@/lib/books/destination.ts";
 import { api } from "@/lib/client/library-store.ts";
-import { MAX_QUERY, MAX_SELECTION, type BookRelease, type QueueOutcome } from "@/lib/usenet.ts";
+import { bookReleaseQueries, MAX_BOOK_SEARCH_FIELD, MAX_QUERY, MAX_SELECTION, type BookRelease, type QueueOutcome } from "@/lib/usenet.ts";
 import { Sheet } from "./reader/sheet.tsx";
 import { discoverUrl, type DiscoverFeed } from "@/lib/discover.ts";
 import { BookDestinationPicker } from "./book-destination-picker.tsx";
@@ -16,10 +17,13 @@ const outcomesText: Record<QueueOutcome["status"], string> = {
   unknown: "Check SABnzbd to confirm",
   expired: "Search again to send this release",
   assigned: "Already sent to the originally selected library",
+  active: "Already in audiobook downloads",
+  ready: "Already in your library",
+  audio_failed: "Download ended. Check Audiobook downloads, or search again to retry.",
 };
 
-async function request<T>(body: object, signal: AbortSignal, timeout: number): Promise<T> {
-  const response = await api("/api/find-books", {
+async function request<T>(path: string, body: object, signal: AbortSignal, timeout: number): Promise<T> {
+  const response = await api(path, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
@@ -38,33 +42,62 @@ function sizeText(size: number): string {
 }
 
 export type SuggestionSeed = { id: string; title: string };
+export type SearchBook = Pick<BookSuggestion, "title" | "author"> & { hardcoverId?: number };
 
-function suggestionQuery(book: BookSuggestion): string {
-  const author = book.author.slice(0, 45).trim();
-  return `${book.title.slice(0, MAX_QUERY - author.length - 1).trim()} ${author}`.trim();
+function searchBookBody({ title, author, hardcoverId }: SearchBook) {
+  return { book: { title: title.slice(0, MAX_BOOK_SEARCH_FIELD), author: author.slice(0, MAX_BOOK_SEARCH_FIELD), hardcoverId } };
 }
 
-export function FindBooks({ onClose, returnTo, seed, discover, initialBook, onBrowse, shared }: {
+export function FindBooks({ onClose, returnTo, seed, discover, initialBook, onBrowse, shared, reviewDownload, audiobook, onListen }: {
   onClose: () => void; returnTo: () => HTMLElement | null; seed?: SuggestionSeed; discover: boolean;
-  initialBook?: BookSuggestion;
+  initialBook?: SearchBook;
   onBrowse?: (feed: DiscoverFeed) => void;
   shared: boolean;
+  reviewDownload?: boolean;
+  audiobook?: boolean;
+  onListen?: (id: string) => Promise<boolean>;
 }) {
   const field = useRef<HTMLInputElement>(null);
   const active = useRef<AbortController | null>(null);
   const [suggesting, setSuggesting] = useState(Boolean(seed));
   const [suggestions, setSuggestions] = useState<BookSuggestions | null>();
   const [discovery, setDiscovery] = useState<BookDiscovery | null>();
-  const initialQuery = initialBook ? suggestionQuery(initialBook) : "";
-  const [query, setQuery] = useState(initialQuery);
+  const initialTitle = initialBook?.title;
+  const initialAuthor = initialBook?.author;
+  const initialHardcoverId = initialBook?.hardcoverId;
+  const endpoint = audiobook ? "/api/find-audiobooks" : "/api/find-books";
+  const [jobs, setJobs] = useState<AudiobookDownload[]>([]);
+  const [statusVersion, updateStatus] = useState(0);
+  const [query, setQuery] = useState(() => initialBook ? bookReleaseQueries(initialBook.title, initialBook.author)[0] ?? "" : "");
   const [results, setResults] = useState<BookRelease[] | null>(null);
   const [selected, setSelected] = useState<string[]>([]);
   const [destination, setDestination] = useState<BookDestination>("private");
   const [receipts, setReceipts] = useState<Record<string, QueueOutcome["status"]>>({});
   const [busy, setBusy] = useState<"search" | "send" | null>(null);
   const [error, setError] = useState("");
+  const [retryBook, setRetryBook] = useState<SearchBook>();
 
   useEffect(() => () => active.current?.abort(), []);
+  useEffect(() => {
+    if (!audiobook) return;
+    const controller = new AbortController();
+    let inFlight = false;
+    const refresh = async () => {
+      if (inFlight || controller.signal.aborted) return;
+      inFlight = true;
+      try {
+        const response = await api(endpoint, { signal: controller.signal }, 5000);
+        if (response.ok) {
+          const body = await response.json() as { jobs: AudiobookDownload[] };
+          if (!controller.signal.aborted) setJobs(body.jobs);
+        }
+      } catch { /* Leave the last status visible while offline. */ }
+      finally { inFlight = false; }
+    };
+    void refresh();
+    const timer = window.setInterval(() => void refresh(), 10_000);
+    return () => { controller.abort(); window.clearInterval(timer); };
+  }, [audiobook, endpoint, statusVersion]);
   const browse = discover && !seed && !initialBook;
   useEffect(() => {
     if (!browse) return;
@@ -97,22 +130,29 @@ export function FindBooks({ onClose, returnTo, seed, discover, initialBook, onBr
     if (busy !== "send") onClose();
   };
 
-  async function search(value: string, control?: HTMLElement) {
-    const wanted = value.trim();
-    if (!wanted || active.current) return;
+  async function search(body: { query: string } | { book: SearchBook }, control?: HTMLElement) {
+    if (active.current || ("query" in body && !body.query.trim())) return;
     const controller = new AbortController();
     active.current = controller;
     // Move focus inside the sheet so its focus trap does not reopen the phone keyboard.
     control?.closest<HTMLElement>('[role="dialog"]')?.focus({ preventScroll: true });
     setBusy("search");
     setError("");
+    setRetryBook(undefined);
     setResults(null);
     setSelected([]);
+    if (audiobook) setReceipts({});
     try {
-      const found = await request<{ results: BookRelease[] }>({ query: wanted }, controller.signal, 35_000);
-      if (!controller.signal.aborted) setResults(found.results);
+      const found = await request<{ results: BookRelease[]; query: string }>(endpoint, body, controller.signal, 35_000);
+      if (!controller.signal.aborted) {
+        setResults(found.results);
+        if ("book" in body) setQuery(found.query);
+      }
     } catch (failure) {
-      if (!controller.signal.aborted) setError((failure as Error).message || "Couldn’t search for books. Check your connection and try again.");
+      if (!controller.signal.aborted) {
+        if ("book" in body) setRetryBook(body.book);
+        setError((failure as Error).message || "Couldn’t search for books. Check your connection and try again.");
+      }
     } finally {
       if (active.current === controller) {
         active.current = null;
@@ -121,13 +161,13 @@ export function FindBooks({ onClose, returnTo, seed, discover, initialBook, onBr
     }
   }
 
-  const startInitialSearch = useEffectEvent((value: string) => { void search(value); });
+  const startInitialSearch = useEffectEvent((book: SearchBook) => { void search(searchBookBody(book)); });
   useEffect(() => {
-    if (!initialQuery) return;
+    if (!initialTitle || initialAuthor === undefined) return;
     let cancelled = false;
-    queueMicrotask(() => { if (!cancelled) startInitialSearch(initialQuery); });
+    queueMicrotask(() => { if (!cancelled) startInitialSearch({ title: initialTitle, author: initialAuthor, hardcoverId: initialHardcoverId }); });
     return () => { cancelled = true; };
-  }, [initialQuery]);
+  }, [initialTitle, initialAuthor, initialHardcoverId]);
 
   function changeQuery(value: string) {
     if (busy === "search") {
@@ -136,16 +176,17 @@ export function FindBooks({ onClose, returnTo, seed, discover, initialBook, onBr
       setBusy(null);
     }
     setQuery(value);
+    setRetryBook(undefined);
     setResults(null);
     setSelected([]);
     setError("");
   }
 
   function openSuggestion(book: BookSuggestion, control: HTMLElement) {
-    const value = suggestionQuery(book);
-    setQuery(value);
+    const body = searchBookBody(book);
+    setQuery(bookReleaseQueries(body.book.title, body.book.author)[0] ?? "");
     setSuggesting(false);
-    void search(value, control);
+    void search(body, control);
   }
 
   async function send() {
@@ -155,10 +196,12 @@ export function FindBooks({ onClose, returnTo, seed, discover, initialBook, onBr
     setBusy("send");
     setError("");
     try {
-      const response = await request<{ outcomes: QueueOutcome[] }>({ ids: selected, destination }, controller.signal, 16_000);
+      const body = audiobook ? { id: selected[0] } : { ids: selected, destination };
+      const response = await request<{ outcomes: QueueOutcome[] }>(endpoint, body, controller.signal, 16_000);
       if (!controller.signal.aborted) {
         setReceipts((current) => ({ ...current, ...Object.fromEntries(response.outcomes.map(({ id, status }) => [id, status])) }));
         setSelected([]);
+        if (audiobook) updateStatus((version) => version + 1);
       }
     } catch (failure) {
       if (!controller.signal.aborted) setError((failure as Error).message || "Couldn’t confirm the send. Check SABnzbd before sending again.");
@@ -168,10 +211,10 @@ export function FindBooks({ onClose, returnTo, seed, discover, initialBook, onBr
     }
   }
 
-  const heading = suggesting ? "More like this" : "Find books";
+  const heading = audiobook ? "Find audiobooks" : suggesting ? "More like this" : "Find books";
   return (
     <Sheet label={heading} dim fitVisibleViewport className="fl-find-sheet" backdropClassName="fl-find-backdrop"
-      onClose={close} initial={() => suggesting || initialQuery || window.matchMedia("(pointer: coarse)").matches ? null : field.current}
+      onClose={close} initial={() => suggesting || initialBook || window.matchMedia("(pointer: coarse)").matches ? null : field.current}
       returnTo={returnTo}>
       <div className="fl-sheet-head">
         <h2>{heading}</h2>
@@ -183,7 +226,7 @@ export function FindBooks({ onClose, returnTo, seed, discover, initialBook, onBr
         <>
           <form className="fl-find-form" onSubmit={(event) => {
             event.preventDefault();
-            void search(query, event.currentTarget);
+            void search(retryBook ? searchBookBody(retryBook) : { query }, event.currentTarget);
           }}>
             <div className="fl-search">
               <Search className="fl-search-icon" size={16} strokeWidth={1.75} aria-hidden />
@@ -200,10 +243,10 @@ export function FindBooks({ onClose, returnTo, seed, discover, initialBook, onBr
           {browse && !query.trim() ? <Discovery results={discovery} onOpen={openSuggestion} onBrowse={onBrowse} /> : null}
           {busy === "search" ? <p className="fl-muted-small" role="status">Searching NZBHydra2…</p> : null}
           {error ? <p className="fl-find-error" role="alert">{error}</p> : null}
-          {results?.length === 0 ? <p className="fl-muted-small" role="status">No ebook releases found.</p> : null}
+          {results?.length === 0 ? <p className="fl-muted-small" role="status">{audiobook ? "No M4B audiobook releases found." : "No ebook releases found."}</p> : null}
           {results?.length ? (
             <>
-              <ul className="fl-find-results" aria-label="Ebook releases">
+              <ul className="fl-find-results" aria-label={audiobook ? "Audiobook releases" : "Ebook releases"}>
                 {results.map((release) => {
                   const checked = selected.includes(release.id);
                   const receipt = receipts[release.id];
@@ -211,11 +254,11 @@ export function FindBooks({ onClose, returnTo, seed, discover, initialBook, onBr
                   return (
                     <li key={release.id}>
                       <label className="fl-find-release fl-prompt-check">
-                        <input type="checkbox" aria-label={release.title} checked={checked}
-                          disabled={busy !== null || Boolean(receipt) || (!checked && selected.length >= MAX_SELECTION)}
-                          onChange={() => setSelected((current) => checked
-                            ? current.filter((id) => id !== release.id)
-                            : [...current, release.id])} />
+                        <input type={audiobook ? "radio" : "checkbox"} name={audiobook ? "audiobook-release" : undefined}
+                          aria-label={release.title} checked={checked}
+                          disabled={busy !== null || Boolean(receipt) || (!audiobook && !checked && selected.length >= MAX_SELECTION)}
+                          onChange={() => setSelected((current) => audiobook ? [release.id]
+                            : checked ? current.filter((id) => id !== release.id) : [...current, release.id])} />
                         <span className="fl-find-release-text">
                           <span>{release.title}</span>
                           {detail ? <small className="fl-muted-small">{detail}</small> : null}
@@ -227,7 +270,9 @@ export function FindBooks({ onClose, returnTo, seed, discover, initialBook, onBr
                 })}
               </ul>
               <div className="fl-find-actions fl-find-destination">
-                <BookDestinationPicker value={destination} onChange={setDestination} shared={shared} disabled={busy !== null} />
+                {audiobook ? <small className="fl-muted-small">Completed audiobooks are added to your library.</small>
+                  : reviewDownload ? <small className="fl-muted-small">Downloads go to your Private library for review.</small> :
+                  <BookDestinationPicker value={destination} onChange={setDestination} shared={shared} disabled={busy !== null} />}
                 <button type="button" className="fl-primary" disabled={!selected.length || busy !== null} onClick={() => void send()}>
                   {busy === "send" ? "Sending…" : selected.length > 1 ? `Send ${selected.length} to SABnzbd` : "Send to SABnzbd"}
                 </button>
@@ -235,9 +280,45 @@ export function FindBooks({ onClose, returnTo, seed, discover, initialBook, onBr
               </div>
             </>
           ) : null}
+          {audiobook && jobs.length ? <AudiobookJobs jobs={jobs} onListen={onListen} /> : null}
         </>
       )}
     </Sheet>
+  );
+}
+
+const jobStatus: Record<AudiobookDownload["status"], string> = {
+  waiting: "Waiting for SABnzbd", importing: "Adding to FireLight", ready: "Ready to listen",
+  held: "Needs attention", unknown: "Waiting for confirmation",
+};
+
+function AudiobookJobs({ jobs, onListen }: { jobs: AudiobookDownload[]; onListen?: (id: string) => Promise<boolean> }) {
+  const [opening, setOpening] = useState(false);
+  const [error, setError] = useState(false);
+  async function listen(id: string) {
+    setOpening(true);
+    setError(false);
+    try {
+      if (!await onListen?.(id)) setError(true);
+    } finally {
+      setOpening(false);
+    }
+  }
+  return (
+    <section aria-label="Audiobook downloads">
+      <h3 className="fl-sheet-label">Audiobook downloads</h3>
+      {error ? <p className="fl-find-error" role="alert">Couldn’t open this audiobook. Try again when the library is online.</p> : null}
+      <ul className="fl-find-results" aria-live="polite">
+        {jobs.map((job) => <li key={job.id} className="fl-find-release fl-find-job">
+          <span className="fl-find-release-text">
+            <span>{job.title}</span>
+            <small className="fl-muted-small">{job.detail ?? jobStatus[job.status]}</small>
+          </span>
+          {onListen && job.audiobookId ? <button type="button" className="fl-text-button" aria-label={`Listen to ${job.title}`}
+            aria-disabled={opening || undefined} onClick={() => { if (!opening) void listen(job.audiobookId!); }}>Listen</button> : null}
+        </li>)}
+      </ul>
+    </section>
   );
 }
 

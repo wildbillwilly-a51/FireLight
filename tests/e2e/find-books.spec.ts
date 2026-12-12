@@ -286,9 +286,10 @@ test.describe("desktop input", () => {
 
   test("the sheet closes by backdrop and Escape and follows the library’s theme", async ({ page }) => {
     await page.goto("/");
-    await page.getByRole("button", { name: "Switch to light" }).click();
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Switch to light" }).click();
     await more(page).click();
-    await page.getByRole("menuitem", { name: "Done" }).click();
+    await page.getByRole("menuitem", { name: "Close" }).click();
     await expect(more(page)).toBeFocused();
     const dialog = await findBooks(page);
     const box = await dialog.boundingBox();
@@ -322,6 +323,17 @@ test("Find books requires admin access, configuration and matching result IDs", 
   expect((await page.request.post("/api/find-books", { data: { query: "x".repeat(5_000) }, headers })).status()).toBe(413);
   expect((await page.request.post("/api/find-books", { data: "query=Lantern", headers: { ...headers, "Content-Type": "text/plain" } })).status()).toBe(415);
   const id = "08ba1a52-b4e4-4a29-98df-2febf317f31a";
+  const book = { title: "I,Robot", author: "Isaac Asimov" };
+  for (const data of [
+    { book, query: "Lantern" },
+    { book, ids: [id], destination: "private" },
+    { book: null },
+    { book: { title: "I,Robot" } },
+    { book: { ...book, author: 1 } },
+    { book: { ...book, title: "x".repeat(513) } },
+  ]) {
+    expect((await page.request.post("/api/find-books", { data, headers })).status()).toBe(400);
+  }
   expect((await page.request.post("/api/find-books", { data: { ids: [id] }, headers })).status()).toBe(400);
   const missing = await page.request.post("/api/find-books", { data: { ids: [id], destination: "private" }, headers });
   expect(await missing.json()).toEqual({ outcomes: [{ id, status: "expired" }] });

@@ -391,7 +391,7 @@ export function recordImport(
   imported: ImportedBook,
   switchBook: string | null,
   at: string,
-  managedFile?: { uploadId: string; size: number; mtimeMs: number },
+  managedFile?: { uploadId: string; size: number; mtimeMs: number; onRecorded?: (bookId: string) => void },
 ): string {
   const fallbackTitle = namesFromFile(rel).title;
   const keys = identityKeys(imported.metadata, fallbackTitle);
@@ -429,7 +429,10 @@ export function recordImport(
     const addKey = db.prepare("INSERT OR IGNORE INTO book_keys (key, book_id) VALUES (?, ?)");
     for (const key of [...keys.strong, keys.titleAuthor]) if (key) addKey.run(key, bookId);
     linkFile(db, sourceId, rel, sha, editionId, match.conflict ? "Kept as a separate book: its details match more than one book." : null);
-    if (managedFile) db.prepare("UPDATE managed_uploads SET book_id = ? WHERE id = ?").run(bookId, managedFile.uploadId);
+    if (managedFile) {
+      db.prepare("UPDATE managed_uploads SET book_id = ? WHERE id = ?").run(bookId, managedFile.uploadId);
+      managedFile.onRecorded?.(bookId);
+    }
     return bookId;
   });
 }

@@ -7,6 +7,7 @@
 // tests, and leaves the proxy signed in as test-owner.
 
 import { expect, test, type Browser, type Page } from "@playwright/test";
+import { showReadingControls as showControls } from "./reader-controls.ts";
 
 const BASE = "http://127.0.0.1:3200";
 const CONTROL = "http://127.0.0.1:3201";
@@ -74,14 +75,6 @@ async function openGlassOrchard(page: Page) {
   await page.getByRole("button", { name: /^The Glass Orchard, / }).first().click();
   await expect(page.locator("section.fl-chapter").first()).toBeVisible({ timeout: 30_000 });
   await expect(page.locator(".fl-reader")).toHaveAttribute("data-place", /^\d+:\d+:\d+$/);
-}
-
-async function showControls(page: Page) {
-  if (await page.locator(".fl-reader-top").isVisible()) return;
-  const zone = page.getByRole("button", { name: "Show or hide reading controls" });
-  if (await zone.count()) await zone.click();
-  else await page.getByRole("button", { name: "Reading position" }).click();
-  await expect(page.locator(".fl-reader-top")).toBeVisible();
 }
 
 /** Bookmarks the first page from here that has no bookmark yet (earlier runs may have left some). */
@@ -184,6 +177,7 @@ test("a page made for one reader never hands its changes to another; they wait f
   const owner = await accountOf(page);
   const before = await liveBookmarks(page, owner.id);
   await openGlassOrchard(page);
+  await showControls(page);
   await page.getByRole("button", { name: "Switch to pages" }).click();
 
   // Offline, the owner bookmarks a page: the change waits on the device.
@@ -238,6 +232,7 @@ test("sign out asks before losing changes, then removes this reader's data and s
   await openLibrary(page);
   const before = await liveBookmarks(page, (await accountOf(page)).id);
   await openGlassOrchard(page);
+  await showControls(page);
   await page.getByRole("button", { name: "Switch to pages" }).click();
   await control("/offline");
   await page.keyboard.press("ArrowRight");
@@ -389,6 +384,7 @@ test("leaving while asked about unsaved changes keeps them: nothing is removed w
   const owner = await accountOf(page);
   const before = await liveBookmarks(page, owner.id);
   await openGlassOrchard(page);
+  await showControls(page);
   await page.getByRole("button", { name: "Switch to pages" }).click();
   await control("/offline");
   await page.keyboard.press("ArrowRight");

@@ -3,7 +3,7 @@
 import { Upload } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { BOOK_FORMATS } from "@/lib/books/contract.ts";
-import { UPLOAD_CHUNK_BYTES, type BookDestination } from "@/lib/books/destination.ts";
+import { UPLOAD_CHUNK_BYTES, type UploadDestination } from "@/lib/books/destination.ts";
 import { api, syncNow, Unreachable } from "@/lib/client/library-store.ts";
 import { BookDestinationPicker } from "./book-destination-picker.tsx";
 import { DownloadInbox } from "./download-inbox.tsx";
@@ -31,13 +31,14 @@ async function sendPart(id: string, offset: number, body: Blob, signal: AbortSig
   }
 }
 
-export function AddBooks({ shared, fromDownloads, onClose, returnTo }: {
+export function AddBooks({ shared, family, fromDownloads, onClose, returnTo }: {
   shared: boolean;
+  family?: boolean;
   fromDownloads?: boolean;
   onClose: () => void;
   returnTo: () => HTMLElement | null;
 }) {
-  const [destination, setDestination] = useState<BookDestination>("private");
+  const [destination, setDestination] = useState<UploadDestination>("private");
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState("");
@@ -76,7 +77,7 @@ export function AddBooks({ shared, fromDownloads, onClose, returnTo }: {
         const result = await responseBody<{ duplicate: boolean }>(await jsonRequest({ id }, 75_000));
         added ||= !result.duplicate;
         setOutcomes((current) => [...current, { name: file.name, message: result.duplicate
-          ? "Already in this library." : destination === "private" ? "Added to Private." : "Added to Shared library." }]);
+          ? "Already in this library." : destination === "family" ? "Added to Family shelf." : destination === "private" ? "Added to Private." : "Added to Shared library." }]);
       } catch (failure) {
         const unknown = finishing && failure instanceof Unreachable && !signal.aborted;
         if (id && !unknown) await api(`${ROUTE}?id=${id}`, { method: "DELETE" }, 2500).catch(() => undefined);
@@ -115,9 +116,12 @@ export function AddBooks({ shared, fromDownloads, onClose, returnTo }: {
     {fromDownloads ? <DownloadInbox shared={shared} /> : <form className="fl-explore-form" onSubmit={(event) => void add(event)}
       onDragOver={(event) => event.preventDefault()} onDrop={(event) => { event.preventDefault(); select(event.dataTransfer.files); }}>
       <div className="fl-explore-fields">
-        <BookDestinationPicker value={destination} onChange={setDestination} shared={shared} disabled={busy} />
+        <BookDestinationPicker value={destination} onChange={setDestination} shared={shared} disabled={busy}
+          onFamily={family ? () => setDestination("family") : undefined} />
         <p className="fl-muted-small">{destination === "private"
-          ? "Only you can see these books in FireLight." : "Readers with access to the shared library can see these books."}</p>
+          ? "Only you can see these books in FireLight." : destination === "family"
+            ? "Readers with access to the Family shelf can see these books."
+            : "Readers with access to the shared library can see these books."}</p>
         {!shared ? <p className="fl-muted-small">Ask an administrator for shared library access.</p> : null}
         <label className="fl-explore-field">Book files
           <input ref={picker} type="file" multiple accept={Object.keys(BOOK_FORMATS).join(",")} disabled={busy}

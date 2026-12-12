@@ -1,6 +1,6 @@
 // Local Newznab and SABnzbd fixtures. No live provider is used by browser tests.
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, mkdtempSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -9,13 +9,18 @@ import { makeEpub } from "../tests/fixtures/epub-builder.ts";
 
 export async function findBooksFixture() {
   const queued: string[] = [];
+  const queries: string[] = [];
+  const queuedAudio: string[] = [];
   let base = "";
   let stalledCatalog = false;
   let catalogRetryAt = 0;
+  let summerTitleSearches = 0;
   const work = mkdtempSync(path.join(tmpdir(), "firelight-book-search-"));
   const downloads = path.join(work, "downloads");
   mkdirSync(path.join(downloads, "jobs"), { recursive: true });
   mkdirSync(path.join(downloads, "inbox"));
+  const audio = path.join(work, "audio-jobs");
+  mkdirSync(audio);
   function complete(kind: "jobs" | "inbox", folder: string, title: string) {
     const dir = path.join(downloads, kind, folder);
     mkdirSync(dir);
@@ -33,8 +38,12 @@ export async function findBooksFixture() {
     const reply = (data: unknown, status = 200) => res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(data));
     if (req.method === "GET" && url.pathname === "/hydra/api" &&
         url.searchParams.get("apikey") === "fixture-hydra" && url.searchParams.get("cat") === "7020,8010") {
-      const query = url.searchParams.get("q");
+      const query = url.searchParams.get("q") ?? "";
+      queries.push(query);
       if (query === "Unavailable") return reply({ error: "private upstream response" }, 503);
+      if (query === "The Summer I Turned Pretty" && summerTitleSearches++ === 0) {
+        return reply({ error: "temporary fixture error" }, 503);
+      }
       const rows = [
         ["Lantern Tales (MOBI)", "no-space", 890_000],
         ["Lantern Tales (EPUB)", "success", 1_430_000],
@@ -47,11 +56,30 @@ export async function findBooksFixture() {
         : query === "The Midnight Orchard Ada Quill" ? [["The Midnight Orchard (EPUB)", "recent", 900_000]] as const
         : query === "Destination Private" ? [["Destination Private (EPUB)", "routing-private", 900_000]] as const
         : query === "Destination Shared" ? [["Destination Shared (EPUB)", "routing-shared", 900_000]] as const
+        : query === "I Robot Isaac Asimov" ? [["I, Robot (EPUB)", "robot", 900_000]] as const
+        : query === "The Summer I Turned Pretty" ? [
+          ["The Summer I Turned Pretty (EPUB)", "summer-book", 800_000],
+          ["The.Summer.I.Turned.Pretty.S01E01.1080p", "summer-show", 900_000_000],
+        ] as const
         : [];
       const item = matches.map(([title, id, size]) => ({
         title,
         link: `https://host-from-hydra.invalid/hydra/getnzb/api/${id}?apikey=untrusted`,
         attr: [{ attributes: { name: "size", value: String(size) } }],
+      }));
+      return reply({ channel: { response: { attributes: { total: String(item.length) } }, item } });
+    }
+    if (req.method === "GET" && url.pathname === "/hydra/api" &&
+        url.searchParams.get("apikey") === "fixture-hydra" && url.searchParams.get("cat") === "3030") {
+      const query = url.searchParams.get("q") ?? "";
+      const matches = /^The Audio Orchard(?: Ada Quill)?$/i.test(query)
+        ? [["The Audio Orchard (M4B)", "test-audiobook"], ["The Audio Orchard Audiobook (MP3)", "test-mp-three"]]
+        : /^The Retry Orchard(?: Ada Quill)?$/i.test(query)
+          ? [["The Retry Orchard (M4B)", "failed-audiobook"], ["The Retry Orchard (M4B) Alternate", "alternate-audiobook"]]
+          : [];
+      const item = matches.map(([title, id]) => ({
+        title, link: `https://host-from-hydra.invalid/hydra/getnzb/api/${id}`,
+        attr: [{ attributes: { name: "size", value: "8200000" } }],
       }));
       return reply({ channel: { response: { attributes: { total: String(item.length) } }, item } });
     }
@@ -78,16 +106,35 @@ export async function findBooksFixture() {
         const key = form.get("key");
         return reply({ auth: key === "fixture-sab" ? "nzbkey" : key === "fixture-full-sab" ? "apikey" : "badkey" });
       }
+      const audioJob = form.get("cat") === "firelight-audiobooks";
       if (form.get("apikey") !== "fixture-sab" || form.get("mode") !== "addurl" ||
-          form.get("cat") !== "firelight" || form.has("priority")) return reply({ status: false });
+          (!audioJob && form.get("cat") !== "firelight") || form.has("priority")) return reply({ status: false });
       const folder = form.get("nzbname");
-      if (!folder || !/^firelight-[a-f0-9-]{36}$/.test(folder)) return reply({ status: false });
+      const pattern = audioJob ? /^firelight-audio-[a-f0-9-]{36}$/ : /^firelight-[a-f0-9-]{36}$/;
+      if (!folder || !pattern.test(folder)) return reply({ status: false });
       const release = new URL(form.get("name") ?? "/", base);
       if (release.origin !== new URL(base).origin || release.searchParams.toString() !== "apikey=fixture-hydra") {
         return reply({ status: false });
       }
       const id = release.pathname.match(/^\/hydra\/getnzb\/api\/([a-z-]+)$/)?.[1];
       if (!id) return reply({ status: false });
+      if (audioJob) {
+        if (form.get("script") !== "None" || !["test-audiobook", "failed-audiobook", "alternate-audiobook"].includes(id)) {
+          return reply({ status: false });
+        }
+        queuedAudio.push(id);
+        if (id === "failed-audiobook") mkdirSync(path.join(audio, "_FAILED_" + folder));
+        if (id === "test-audiobook" && process.env.E2E_AUDIOBOOK_M4B) {
+          const dir = path.join(audio, folder + ".1");
+          mkdirSync(dir);
+          const file = path.join(dir, "Recording.m4b");
+          copyFileSync(process.env.E2E_AUDIOBOOK_M4B, file);
+          const stamp = new Date(Date.now() - 180_000);
+          utimesSync(file, stamp, stamp);
+          utimesSync(dir, stamp, stamp);
+        }
+        return reply({ status: true, nzo_ids: ["SABnzbd_demo_audiobook"] });
+      }
       queued.push(id);
       if (id.startsWith("routing-")) {
         complete("jobs", folder + ".1", "A Routed Book");
@@ -114,9 +161,12 @@ export async function findBooksFixture() {
       FIRELIGHT_BOOK_SEARCH_HYDRA_KEY_FILE: hydra,
       FIRELIGHT_BOOK_SEARCH_SAB_NZB_KEY_FILE: sab,
       FIRELIGHT_BOOK_DOWNLOADS_DIR: downloads,
+      FIRELIGHT_AUDIOBOOK_DOWNLOADS_DIR: audio,
       FIRELIGHT_HARDCOVER_TOKEN_FILE: hardcover,
       FIRELIGHT_HARDCOVER_FIXTURE_URL: base + "/hardcover",
     },
     queued,
+    queuedAudio,
+    queries,
   };
 }

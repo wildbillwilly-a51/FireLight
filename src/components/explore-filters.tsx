@@ -29,7 +29,7 @@ export function ExploreToolbar({ filters, onApply }: FilterProps) {
     query.addEventListener("change", changed);
     return () => query.removeEventListener("change", changed);
   }, [open]);
-  const applied = [...exploreParams(filters)].filter(([name]) => name !== "sort");
+  const applied = [...exploreParams(filters)].filter(([name]) => name !== "sort" && name !== "formats");
   return (
     <div className="fl-explore-toolbar">
       <button type="button" ref={opener} className="fl-chip fl-explore-launch" aria-haspopup="dialog" onClick={() => setOpen(true)}>
@@ -65,7 +65,7 @@ function filterLabel(name: string, value: string): string {
   if (name === "language") return EXPLORE_LANGUAGES[value as keyof typeof EXPLORE_LANGUAGES];
   if (name === "series") return EXPLORE_SERIES[value as keyof typeof EXPLORE_SERIES];
   if (name === "hideOwned") return "Hide books I own";
-  if (name === "formats") return "All formats";
+
   return EXPLORE_NUMBERS[name as keyof typeof EXPLORE_NUMBERS].label + " " + value;
 }
 
@@ -217,8 +217,7 @@ function FilterForm({ filters, onApply }: FilterProps) {
             {Object.entries(EXPLORE_SORTS).map(([key, label]) => <option key={key} value={key === "popular" ? "" : key}>{label}</option>)}
           </select>
         </label>
-        <label className="fl-prompt-check"><input type="checkbox" checked={current("formats") !== "all"}
-          onChange={(event) => change("formats", event.target.checked ? "" : "all")} /> Known ebooks only</label>
+
         <label className="fl-prompt-check"><input type="checkbox" checked={current("hideOwned") === "yes"}
           onChange={(event) => change("hideOwned", event.target.checked ? "yes" : "")} /> Hide books I own</label>
         {error ? <p className="fl-find-error" role="alert">{error}</p> : null}

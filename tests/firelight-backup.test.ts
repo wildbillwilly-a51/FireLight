@@ -7,7 +7,8 @@ import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test, type TestContext } from "node:test";
 import { addLocalUser, localLogin, localSessionUser, newLocalSession, passwordHash } from "../src/lib/auth/local.ts";
-import { readerOf } from "../src/lib/accounts/users.ts";
+import { DELIVERY_SOURCE_PREFIX, FAMILY_SOURCE } from "../src/lib/accounts/reader-profile.ts";
+import { canSeeBook, readerOf } from "../src/lib/accounts/users.ts";
 import { SHARED_UPLOADS_ID, uploadSourceId } from "../src/lib/books/destination.ts";
 import { importEpub } from "../src/lib/books/epub.ts";
 import { recordImport } from "../src/lib/books/scan.ts";
@@ -48,6 +49,28 @@ function workspace() {
   mkdirSync(restored);
   return { root, data, backup, restored, remove: () => rmSync(root, { recursive: true, force: true }) };
 }
+
+test("recording delivery can roll back a new Shared edition and its upload receipt", async (t) => {
+  const { db, reader } = await fixture(t);
+  const other = makeEpub({ title: "Unpublished copy", chapters: [
+    { file: "first.xhtml", title: "First chapter", body: "<p>" + PASSAGE + "</p>" },
+  ] });
+  const uploadId = randomUUID();
+  const filename = "unpublished.epub";
+  db.prepare("INSERT INTO managed_uploads (id, user_id, source_id, name, bytes, updated_at) VALUES (?, ?, ?, ?, ?, ?)")
+    .run(uploadId, reader.id, SHARED_UPLOADS_ID, filename, other.length, Date.parse(AT));
+  const relative = "files/" + uploadId + "/" + filename;
+  assert.throws(() => recordImport(db, SHARED_UPLOADS_ID, relative, sha(other), importEpub(other), null, AT, {
+    uploadId, size: other.length, mtimeMs: 0,
+    onRecorded: (bookId) => {
+      assert.equal(bookSourceId(db, bookId), SHARED_UPLOADS_ID);
+      throw new Error("Request changed before delivery");
+    },
+  }), /Request changed before delivery/);
+  assert.equal(db.prepare("SELECT book_id FROM managed_uploads WHERE id = ?").get(uploadId)?.book_id, null);
+  assert.equal(db.prepare("SELECT 1 FROM editions WHERE source_id = ? AND sha256 = ?").get(SHARED_UPLOADS_ID, sha(other)), undefined);
+  assert.equal(db.prepare("SELECT 1 FROM book_files WHERE source_id = ? AND path = ?").get(SHARED_UPLOADS_ID, relative), undefined);
+});
 
 async function fixture(t: TestContext) {
   const dirs = workspace();
@@ -182,6 +205,56 @@ test("withdrawal preserves originals and identities through backup without repub
   } finally {
     recovered.close();
   }
+});
+
+test("backup restores Family and request-delivered originals and their reader access", async t => {
+  const { root, data, backup, restored, db, admin, copies } = await fixture(t);
+  const teen = addLocalUser(db, "backup-teen", "fixture-only", "reader", false, "teen");
+  assert.ok(teen);
+  const request = randomUUID();
+  const original = db.prepare("SELECT edition_id FROM books WHERE id = ?").get(copies[1].id)?.edition_id;
+  assert.equal(typeof original, "string");
+  const delivery = DELIVERY_SOURCE_PREFIX + request + "_" + original;
+  const addSource = db.prepare("INSERT INTO sources (id, kind, label, created_at, owner_user_id) VALUES (?, 'upload', ?, ?, ?)");
+  addSource.run(delivery, "Delivered books", AT, teen.id);
+  const digest = sha(EPUB);
+
+  function importCopy(source: string) {
+    const uploadId = randomUUID();
+    const relative = "files/" + uploadId + "/The Lantern.epub";
+    const file = path.join("managed-books", source, relative);
+    const absolute = path.join(data, file);
+    mkdirSync(path.dirname(absolute), { recursive: true });
+    writeFileSync(absolute, EPUB);
+    const id = recordImport(db, source, relative, digest, importEpub(EPUB), null, AT,
+      { uploadId, size: EPUB.length, mtimeMs: 0 });
+    return { id, file, source };
+  }
+
+  const family = importCopy(FAMILY_SOURCE);
+  const sent = importCopy(delivery);
+  db.prepare(`INSERT INTO book_requests (id, reader_id, title, status, created_at, updated_at, decided_by, delivery_source_id, delivered_book_id)
+    VALUES (?, ?, ?, 'available', ?, ?, ?, ?, ?)`).run(request, teen.id, TITLE, AT, AT, admin.id, delivery, sent.id);
+  db.prepare("INSERT INTO content_ratings (sha256, minimum_age, labels) VALUES (?, 16, 0)").run(digest);
+  db.prepare("INSERT INTO content_exceptions (reader_id, sha256) VALUES (?, ?)").run(teen.id, digest);
+
+  assert.match(cli("backup", data, backup), /4 book originals/);
+  assert.match(cli("restore", backup, restored), /4 book originals/);
+  const recovered = openDatabase(path.join(restored, FILE), MIGRATIONS);
+  try {
+    for (const copy of [family, sent]) {
+      assert.deepEqual(readFileSync(path.join(restored, copy.file)), EPUB);
+      assert.ok(canSeeBook(readerOf(recovered, teen), copy.id, copy.source));
+    }
+    assert.equal(canSeeBook(readerOf(recovered, admin), sent.id, sent.source), false);
+  } finally {
+    recovered.close();
+  }
+
+  const malformed = DELIVERY_SOURCE_PREFIX + request + "_e_wrong";
+  addSource.run(malformed, "Malformed source", AT, teen.id);
+  importCopy(malformed);
+  cli("backup", data, path.join(root, "malformed backup"), /invalid managed book path/);
 });
 
 test("linked adoption keeps edition identity, deduplicates copies and backs up alternate editions", async t => {
@@ -346,4 +419,26 @@ test("restore refuses a newer schema and backup refuses a linked original", asyn
     cli("backup", data, backup + "-links", /regular file without links/);
     assert.equal(existsSync(backup + "-links"), false);
   }
+});
+
+test("backup and restore verify acquired audiobook originals and their stable identity", async t => {
+  const fx = await fixture(t);
+  const contents = Buffer.from("audio backup fixture");
+  const digest = sha(contents);
+  const id = "ab_dl_" + "c".repeat(32);
+  const relative = path.join("managed-books", "audiobooks", digest + ".m4b");
+  mkdirSync(path.dirname(path.join(fx.data, relative)), { recursive: true });
+  writeFileSync(path.join(fx.data, relative), contents);
+  fx.db.prepare(`
+    INSERT INTO managed_audiobooks (id, user_id, sha256, size, duration, chapters_json, title)
+    VALUES (?, ?, ?, ?, 60, '[{"start":0,"title":"Start"}]', 'Backup audio')
+  `).run(id, fx.reader.id, digest, contents.length);
+  cli("backup", fx.data, fx.backup);
+  assert.deepEqual(readFileSync(path.join(fx.backup, relative)), contents);
+  cli("restore", fx.backup, fx.restored);
+  assert.deepEqual(readFileSync(path.join(fx.restored, relative)), contents);
+  const restored = openDatabase(path.join(fx.restored, FILE), MIGRATIONS);
+  try {
+    assert.equal(restored.prepare("SELECT sha256 FROM managed_audiobooks WHERE id = ?").get(id)?.sha256, digest);
+  } finally { restored.close(); }
 });

@@ -1,26 +1,34 @@
 "use client";
 
-import { Check, ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import { syncMyReads } from "@/lib/client/my-reads.ts";
+import { Check, ChevronDown, ChevronLeft, ChevronRight } from "lucide-react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type FormEvent, type ReactNode } from "react";
+import type { Audiobook } from "@/lib/audiobook.ts";
+import type { BrowseFormat } from "@/lib/browse-format.ts";
+import { titleKey } from "@/lib/library/shelf-order.ts";
+import { audioState, audiobookSnapshot, emptyAudiobookSnapshot, subscribeAudiobook } from "@/lib/client/audiobook.ts";
 import type { BookDiscovery, BookSuggestion, DiscoveryBook } from "@/lib/book-suggestions.ts";
-import { DISCOVER_GENRES, DISCOVER_PAGE_SIZE, DISCOVER_PREVIEW_LIMIT, NPR_LIST_ID, collectionKind, discoverQuery, discoverUrl,
+import { DISCOVER_GENRES, DISCOVER_PAGE_SIZE, DISCOVER_PREVIEW_LIMIT, NPR_LIST_ID, collectionKind, discoverFormat, discoverQuery, discoverUrl,
   type CatalogBook, type CatalogCard, type CatalogResults, type DiscoverFeed, type DiscoverGenre, type DiscoverKind,
   type DiscoverLocation, type DiscoverView, type PublicCollection } from "@/lib/discover.ts";
 import { DEFAULT_EXPLORE, exploreFrom, exploreParams, type ExploreFilters, type ExploreTag } from "@/lib/explore.ts";
 import { kvGet, kvSet } from "@/lib/client/idb.ts";
 import { api } from "@/lib/client/library-store.ts";
 import { readPref, writePref } from "@/lib/client/preferences.ts";
-import { BOOK_LAYOUTS, BookLayoutToggle, type BookLayout } from "./book-layout-toggle.tsx";
+import { BOOK_LAYOUTS, type BookLayout } from "./book-layout-toggle.tsx";
+import { BrowseHeaderRow, BrowseSearch, MenuChoice, SortButton } from "./browse-header.tsx";
 import { ExploreSidebar, ExploreToolbar } from "./explore-filters.tsx";
 
 const COMPACT_PREVIEW_SIZE = 4;
 const SAVED_KEY = "discover.saved.v1";
 const LAYOUT_KEY = "firelight.discover.view";
-const DISCOVER_HOME = "/api/discover?home=yes";
+const CATALOG_SORTS = ["default", "popularity", "release", "title"] as const;
+type CatalogSort = typeof CATALOG_SORTS[number];
+const catalogSortLabels = { default: "Recommended", popularity: "Popularity", release: "Release date", title: "Title" };
 const feedNames: Record<DiscoverFeed, string> = { week: "This week", month: "This month", "30": "Last 30 days", "90": "Last 90 days" };
 const dates = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 const searchLabels: Record<DiscoverKind, string> = {
-  book: "Books", author: "Authors", series: "Series", list: "Lists", prompt: "Reader prompts",
+  book: "Titles", audiobook: "Audiobooks", author: "Authors", series: "Series", list: "Lists", prompt: "Reader prompts",
 };
 
 type Loaded = { results?: CatalogResults; home?: BookDiscovery; error?: string; page: number };
@@ -43,10 +51,27 @@ async function getJson<T>(path: string, init?: RequestInit): Promise<T> {
   return result.json() as Promise<T>;
 }
 
-function endpoint(view: DiscoverView, page = 1): string | null {
-  if (view.tab === "home") return DISCOVER_HOME;
+function showsFormat(book: Partial<CatalogCard>, format: BrowseFormat): boolean {
+  if (format === "all") return true;
+  if (format === "audio") return Boolean(book.audioEdition);
+  return book.ebookEdition ?? Boolean(book.ebookDate);
+}
+
+function orderCatalog<T extends DiscoveryBook & Partial<CatalogCard>>(books: T[], sort: CatalogSort): T[] {
+  if (sort === "default") return books;
+  const releaseDate = (book: T) => book.ebookDate ?? String(book.publishedYear ?? "");
+  return [...books].sort((a, b) => {
+    if (sort === "popularity") return (b.ratingsCount ?? 0) - (a.ratingsCount ?? 0);
+    if (sort === "release") return releaseDate(b).localeCompare(releaseDate(a));
+    return titleKey(a.title).localeCompare(titleKey(b.title));
+  });
+}
+
+function endpoint(view: DiscoverView, format: BrowseFormat, page = 1): string | null {
   if (view.tab === "saved") return null;
-  const params = view.tab === "explore" ? exploreParams(view.filters) : new URLSearchParams();
+  const params = view.tab === "explore" ? exploreParams({ ...view.filters, ebooks: format === "ebook" }) : new URLSearchParams();
+  if (view.tab === "home") params.set("home", "yes");
+  if (format !== "all" && (view.tab === "home" || view.tab === "feed" || view.tab === "genre")) params.set("format", format);
   if (view.tab === "feed") params.set("feed", view.feed);
   if (view.tab === "genre") {
     params.set("genre", view.genre);
@@ -73,26 +98,46 @@ function endpoint(view: DiscoverView, page = 1): string | null {
   return "/api/discover?" + params.toString();
 }
 
-export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind }: {
+export function discoverSession() {
+  return {
+    loaded: {} as Record<string, Loaded>,
+    featured: undefined as PublicCollection[] | null | undefined,
+    details: {} as Record<number, CatalogBook | "error">,
+    saved: undefined as CatalogBook[] | undefined,
+    sizes: {} as Record<string, number>,
+    positions: new Map<string, number>(),
+  };
+}
+
+export function Discover({ location, offline, onOpen, onBack, canRequest, onFind, onFindAudio, session, audiobooks, onListen }: {
   location: DiscoverLocation;
   offline: boolean;
   onOpen: (location: DiscoverLocation) => void;
   onBack: (fallback: DiscoverLocation) => void;
-  onLibrary: () => void;
+  canRequest: boolean;
   onFind?: (book: BookSuggestion, opener: HTMLButtonElement) => void;
+  onFindAudio?: (book: BookSuggestion, opener: HTMLButtonElement) => void;
+  session: ReturnType<typeof discoverSession>;
+  audiobooks: readonly Audiobook[];
+  onListen: (id: string) => void;
 }) {
   const { view, bookId } = location;
-  const key = discoverUrl({ view });
+  const audioShelf = useSyncExternalStore(subscribeAudiobook, audiobookSnapshot, emptyAudiobookSnapshot);
+  const format = discoverFormat(location);
+  const audioBrowsing = format === "audio";
+  const url = endpoint(view, format);
+  const key = url ?? "saved";
   const screen = discoverUrl(location);
   const [layout, setLayout] = useState<BookLayout>(() => readPref(LAYOUT_KEY, BOOK_LAYOUTS, "grid"));
-  const [loaded, setLoaded] = useState<Record<string, Loaded>>({});
-  const [featured, setFeatured] = useState<PublicCollection[] | null>();
-  const [details, setDetails] = useState<Record<number, CatalogBook | "error">>({});
-  const [saved, setSaved] = useState<CatalogBook[]>();
+  const [sort, setSort] = useState<CatalogSort>(() => readPref("firelight.discover.sort", CATALOG_SORTS, "default"));
+  const [loaded, setLoaded] = useState(() => session.loaded);
+  const [featured, setFeatured] = useState(() => session.featured);
+  const [details, setDetails] = useState(() => session.details);
+  const [saved, setSaved] = useState(() => session.saved);
   const [savedError, setSavedError] = useState("");
   const [savedUnavailable, setSavedUnavailable] = useState(false);
   const [saving, setSaving] = useState(false);
-  const [sizes, setSizes] = useState<Record<string, number>>({});
+  const [sizes, setSizes] = useState(() => session.sizes);
   const [previewSize, setPreviewSize] = useState(COMPACT_PREVIEW_SIZE);
   const [paging, setPaging] = useState<string | null>(null);
   const pages = useRef(new Map<string, AbortController>());
@@ -100,7 +145,6 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
   const savingNow = useRef(false);
   const scroller = useRef<HTMLElement>(null);
   const focusExploreResults = useRef(false);
-  const positions = useRef(new Map<string, number>());
   const lastBook = useRef(new Map<string, number>());
   const lastCollection = useRef(new Map<string, string>());
 
@@ -108,14 +152,21 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
   const detail = bookId ? details[bookId] : undefined;
   const savedBook = saved?.find((book) => book.id === bookId || (detail && detail !== "error" && book.id === detail.id));
   const selected = detail && detail !== "error" ? detail : savedBook;
-  const url = endpoint(view);
+
   const viewingSaved = view.tab === "saved";
+  const overview = view.tab === "home";
   const count = sizes[key] ?? DISCOVER_PAGE_SIZE;
   const home = entry?.home;
-  const showFeatured = !offline && !bookId && (view.tab === "home" || (view.tab === "collections" && view.kind === "list"));
+  const showFeatured = !offline && !bookId && (overview || (view.tab === "collections" && view.kind === "list"));
   const collectionResults = view.tab === "collections" || view.tab === "collection" ||
     (view.tab === "search" && collectionKind(view.kind) !== null);
   const recheckCollection = view.tab === "collection";
+
+  // Switching sections unmounts the catalog. Keep loaded results and scroll
+  // positions for the signed-in browsing session.
+  useEffect(() => {
+    Object.assign(session, { loaded, featured, details, saved, sizes });
+  }, [session, loaded, featured, details, saved, sizes]);
 
   useLayoutEffect(() => {
     if (view.tab !== "home" || bookId || offline || !home) return;
@@ -136,16 +187,16 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
   useLayoutEffect(() => {
     const main = scroller.current;
     if (!main) return;
-    main.scrollTop = positions.current.get(screen) ?? 0;
-    const previous = lastBook.current.get(screen);
+    main.scrollTop = session.positions.get(screen) ?? 0;
+    const previous = lastBook.current.get(key);
     if (bookId || focusExploreResults.current) main.focus({ preventScroll: true });
     else if (previous) main.querySelector<HTMLButtonElement>(`button[data-catalog-book="${previous}"]`)?.focus({ preventScroll: true });
     else {
-      const collection = lastCollection.current.get(screen);
+      const collection = lastCollection.current.get(key);
       if (collection) main.querySelector<HTMLButtonElement>(`button[data-catalog-collection="${collection}"]`)?.focus({ preventScroll: true });
     }
     focusExploreResults.current = false;
-  }, [screen, bookId]);
+  }, [screen, key, bookId, session]);
 
   useLayoutEffect(() => {
     if (!showFeatured || !featured?.length || document.activeElement !== document.body) return;
@@ -198,12 +249,12 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
     const store = (result: Loaded) => {
       if (!controller.signal.aborted) setLoaded((current) => ({ ...current, [key]: result }));
     };
-    const request = url === DISCOVER_HOME
+    const request = overview
       ? getJson<BookDiscovery>(url, { signal: controller.signal }).then((home) => store({ home, page: 1 }))
       : getJson<CatalogResults>(url, { signal: controller.signal }).then((results) => store({ results, page: 1 }));
     void request.catch((error: unknown) => store({ page: 1, error: error instanceof Error ? error.message : "Couldn’t load Discover." }));
     return () => controller.abort();
-  }, [url, key, entry, bookId, offline]);
+  }, [url, key, entry, bookId, offline, overview]);
 
   useEffect(() => {
     if (!bookId || detail || offline) return;
@@ -252,7 +303,7 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
     if (!entry?.results?.more || pages.current.has(key)) return;
     const nextPage = view.tab === "explore" ? entry.results.nextPage : entry.page + 1;
     if (!nextPage) return;
-    const path = endpoint(view, nextPage);
+    const path = endpoint(view, format, nextPage);
     if (!path) return;
     const controller = new AbortController();
     pages.current.set(key, controller);
@@ -296,6 +347,7 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
       const books = await getJson<CatalogBook[]>(`/api/discover/saved?id=${savedBook?.id ?? book.id}`, { method: savedBook ? "DELETE" : "PUT" });
       savedVersion.current++;
       setSaved(books);
+      void syncMyReads(api);
       await kvSet(SAVED_KEY, books).catch(() => undefined);
     } catch (error) {
       setSavedError(error instanceof Error ? error.message : "Couldn’t update Saved.");
@@ -305,9 +357,12 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
     }
   }
 
-  function browse(next: DiscoverView) {
-    if (discoverUrl({ view: next }) === screen) return;
-    onOpen({ view: next });
+  function browse(next: DiscoverView, selection = format) {
+    const active: DiscoverView = next.tab === "search" && (next.kind === "book" || next.kind === "audiobook")
+      ? { ...next, kind: selection === "audio" ? "audiobook" : "book" }
+      : next;
+    const target = { view: active, format: selection };
+    if (discoverUrl(target) !== screen) onOpen(target);
   }
 
   function exploreTag(tag: ExploreTag) {
@@ -317,7 +372,7 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
 
   function applyExploreFilters(filters: ExploreFilters) {
     const next = { tab: "explore", filters } as const;
-    if (discoverUrl({ view: next }) === screen) return;
+    if (discoverUrl({ view: next, format }) === screen) return;
     focusExploreResults.current = true;
     browse(next);
   }
@@ -325,24 +380,25 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
   const openBook = (id: number) => {
     setSavedError("");
     lastBook.current.set(key, id);
-    onOpen({ view, bookId: id });
+    onOpen({ view, bookId: id, format });
   };
   const results = entry?.results;
-  const items = viewingSaved ? saved ?? [] : results?.books ?? [];
+  const items = orderCatalog((viewingSaved ? saved ?? [] : results?.books ?? []).filter((book) => showsFormat(book, format)), sort);
   const subjects = results?.subjects ?? [];
   const collections = results?.collections ?? [];
   const available = items.length + subjects.length + collections.length;
   const collection = results?.collection;
-  const showLayout = (view.tab !== "search" || view.kind === "book") && view.tab !== "collections";
+  const showLayout = (view.tab !== "search" || view.kind === "book" || view.kind === "audiobook") && view.tab !== "collections";
   const directoryTitle = view.tab === "collections" ? (view.kind === "list" ? "Popular lists" : "Most answered prompts") : null;
-  const searchKey = view.tab === "search" || view.tab === "collections" ? key : "catalog";
+  const searchKey = view.tab === "search" ? (view.kind === "audiobook" ? "book" : view.kind) + ":" + view.query
+    : view.tab === "collections" ? "collections:" + view.kind : "catalog";
   const openCollection = ({ id, kind }: PublicCollection) => {
     lastCollection.current.set(key, `${kind}:${id}`);
     browse({ tab: "collection", id, kind });
   };
   const feed = view.tab === "feed" ? view.feed : null;
   const heading = feed ? (feed === "week" || feed === "month" ? "Trending" : "New books")
-    : view.tab === "search" ? "Catalog results"
+    : view.tab === "search" ? audioBrowsing ? "Audiobook results" : "Catalog results"
     : view.tab === "subject" ? results?.title ?? (view.kind === "author" ? "Author" : "Series")
     : view.tab === "genre" ? DISCOVER_GENRES[view.genre]
     : view.tab === "explore" ? "Explore"
@@ -356,35 +412,38 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
       return next;
     });
   }
-  const layoutToggle = <BookLayoutToggle layout={layout} gridLabel="Cover view" onChange={(next) => {
-    setLayout(next);
-    writePref(LAYOUT_KEY, next);
-  }} />;
+  const sortLabel = (choice: CatalogSort) => choice === "default" && view.tab === "search" ? "Relevance" : catalogSortLabels[choice];
+  const sortControl = <SortButton label={`Sort: ${sortLabel(sort)}`} changed={sort !== "default"}>
+    {CATALOG_SORTS.map((choice) => <MenuChoice key={choice} label={sortLabel(choice)} checked={sort === choice}
+      onChoose={() => { setSort(choice); writePref("firelight.discover.sort", choice); }} />)}
+  </SortButton>;
+  const localAudio = format !== "ebook" ? new Set(audiobooks.flatMap((book) => book.hardcoverId ? [book.hardcoverId] : [])) : undefined;
 
   return (
     <div className="fl-app">
       <header className="fl-top">
-        <div className="fl-top-row">
-          <button type="button" className="fl-text-button fl-back" onClick={onLibrary}><ChevronLeft size={20} aria-hidden /> Library</button>
-          <h1>Discover</h1>
-          <span className="fl-grow" />
-          {view.tab !== "home" || bookId ? <button type="button" className="fl-text-button fl-discover-nav fl-discover-compact" onClick={() => browse({ tab: "home" })}>Browse</button> : null}
-          {!viewingSaved || bookId ? <button type="button" className="fl-text-button fl-discover-nav fl-discover-compact" onClick={() => browse({ tab: "saved" })}>Saved</button> : null}
-        </div>
-        {!bookId && !offline && view.tab !== "explore" ? <CatalogSearch key={searchKey} initial={view} onSubmit={browse} /> : null}
+        <CatalogHeader key={searchKey} initial={view} searchAvailable={!bookId && !offline}
+          format={format} onFormat={(next) => browse(view, next)} onSubmit={browse}
+          layout={!bookId && showLayout ? layout : undefined} sort={!bookId && showLayout ? sortControl : undefined}
+          onLayout={(next) => { setLayout(next); writePref(LAYOUT_KEY, next); }} />
+        <DiscoverNavigation view={view} onBrowse={browse} offline={offline} compact />
       </header>
       <div className="fl-discover-body">
       <DiscoverNavigation view={view} onBrowse={browse} offline={offline} />
       {view.tab === "explore" && !offline && !bookId ? <ExploreSidebar key={`filters:${key}`} filters={view.filters}
         onApply={applyExploreFilters} /> : null}
       <main key={screen} ref={scroller} className="fl-scroll fl-discover" tabIndex={-1}
-        onScroll={(event) => positions.current.set(screen, event.currentTarget.scrollTop)}>
+        onScroll={(event) => session.positions.set(screen, event.currentTarget.scrollTop)}>
         {bookId ? (
           <>
-            <button type="button" className="fl-text-button fl-back" onClick={() => onBack({ view })}><ChevronLeft size={20} aria-hidden /> Back</button>
+            <button type="button" className="fl-text-button fl-back" onClick={() => onBack({ view, format })}><ChevronLeft size={20} aria-hidden /> Back</button>
             {selected ? (
               <BookDetails book={selected} saved={Boolean(savedBook)} saving={saving} offline={offline} notice={savedError}
-                onSave={() => void changeSaved(selected)} onFind={onFind}
+                onSave={() => void changeSaved(selected)} canRequest={canRequest && !audioBrowsing}
+                onFind={audioBrowsing ? undefined : onFind}
+                onFindAudio={selected.audioEdition ? onFindAudio : undefined}
+                recordings={audiobooks.filter((audio) => audio.hardcoverId === selected.id)}
+                canListen={(audio) => !offline || Boolean(audioState(audioShelf, audio).download)} onListen={onListen}
                 onTag={exploreTag}
                 onSeries={(id) => browse({ tab: "subject", kind: "series", id })} />
             ) : !offline && detail === "error" ? (
@@ -402,7 +461,7 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
           </>
         ) : offline && !viewingSaved ? (
           <p role="status">Connect to browse the catalog. Your saved books are available under Saved.</p>
-        ) : view.tab === "home" ? (
+        ) : overview ? (
           <>
             <GenreLinks onBrowse={browse} />
             <FeaturedLists lists={featured} onSelect={openCollection}
@@ -411,20 +470,20 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
             {entry?.error || (entry?.home?.trending === null && entry.home.recent === null) ? (
               <p role="status">Couldn’t load selections. You can still search the catalog.</p>
             ) : null}
-            <BrowseSection title="Trending" books={home?.trending?.slice(0, previewSize)} layout={layout} action={layoutToggle}
-              onBook={openBook} onBrowse={() => browse({ tab: "feed", feed: "month" })} />
-            <BrowseSection title="New books" books={home?.recent?.slice(0, previewSize)} layout={layout}
-              onBook={openBook} onBrowse={() => browse({ tab: "feed", feed: "30" })} />
-            {saved?.length ? <BrowseSection title="Saved" books={saved.slice(0, 4)} layout={layout}
-              onBook={openBook} onBrowse={() => browse({ tab: "saved" })} showOwned={false} /> : null}
+            <BrowseSection title="Trending" books={home?.trending ? orderCatalog(home.trending, sort).slice(0, previewSize) : home?.trending} layout={layout}
+              onBook={openBook} onBrowse={() => browse({ tab: "feed", feed: "month" })} showAudio={format !== "ebook"} localAudio={localAudio} />
+            <BrowseSection title="New books" books={home?.recent ? orderCatalog(home.recent, sort).slice(0, previewSize) : home?.recent} layout={layout}
+              onBook={openBook} onBrowse={() => browse({ tab: "feed", feed: "30" })} showAudio={format !== "ebook"} localAudio={localAudio} />
+            {saved?.some((book) => showsFormat(book, format)) ? <BrowseSection title="Saved"
+              books={orderCatalog(saved.filter((book) => showsFormat(book, format)), sort).slice(0, 4)} layout={layout}
+              onBook={openBook} onBrowse={() => browse({ tab: "saved" })} showOwned={false} showAudio={format !== "ebook"} localAudio={localAudio} /> : null}
           </>
         ) : (
           <>
             {view.tab === "collection" ? <button type="button" className="fl-text-button fl-back"
-              onClick={() => onBack({ view: { tab: "collections", kind: view.kind } })}><ChevronLeft size={20} aria-hidden /> Back</button> : null}
+              onClick={() => onBack({ view: { tab: "collections", kind: view.kind }, format })}><ChevronLeft size={20} aria-hidden /> Back</button> : null}
             <div className="fl-discover-section-head">
               <h2>{heading}</h2>
-              {showLayout ? layoutToggle : null}
             </div>
             {view.tab === "collections" ? <>
               <div className="fl-filter-row" role="group" aria-label="Collection type">
@@ -473,15 +532,15 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
               </div>
             ) : null}
             {viewingSaved ? (!saved ? <p role="status">{savedUnavailable ? "Couldn’t load Saved. Reopen Discover to retry." : "Loading saved books…"}</p>
-              : !saved.length ? <p>{offline ? "No saved books on this device." : "No saved books yet."}</p> : null)
+              : !items.length ? <p>{saved.length ? "No saved titles in this format." : offline ? "No saved books on this device." : "No saved books yet."}</p> : null)
               : !entry ? <p role="status">{collectionResults ? "Loading…" : "Loading books…"}</p>
               : results && !available ? <p>{view.tab === "explore" && results.more
                 ? "No matches on this page. Load more or change filters."
                 : results.more ? "No matches on this page." : collectionResults && view.tab !== "collection"
                   ? "No public collections found." : "No books found."}</p> : null}
             {items.length ? <BookResults books={items.slice(0, count)} onBook={openBook} layout={layout}
-              showDate={feed === "30" || feed === "90"} showMetadata={view.tab === "explore"}
-              showOwned={!viewingSaved} showArtwork={!offline} /> : null}
+              showDate={!audioBrowsing && (feed === "30" || feed === "90")} showMetadata={view.tab === "explore"}
+              showOwned={!viewingSaved && !audioBrowsing} showArtwork={!offline} showAudio={format !== "ebook"} localAudio={localAudio} /> : null}
             {collections.length ? <CollectionRows collections={collections.slice(0, count)} onSelect={openCollection} /> : null}
             {view.tab === "search" && (view.kind === "author" || view.kind === "series") && subjects.length ? (
               <ul className="fl-discover-matches">
@@ -507,22 +566,26 @@ export function Discover({ location, offline, onOpen, onBack, onLibrary, onFind 
 }
 
 const NAV_ITEMS: { label: string; location: DiscoverView }[] = [
-  { label: "Browse", location: { tab: "home" } },
-  { label: "Explore", location: { tab: "explore", filters: DEFAULT_EXPLORE } },
+  { label: "Overview", location: { tab: "home" } },
   { label: "Trending", location: { tab: "feed", feed: "month" } },
+  { label: "Explore", location: { tab: "explore", filters: DEFAULT_EXPLORE } },
   { label: "New books", location: { tab: "feed", feed: "30" } },
   { label: "Lists & prompts", location: { tab: "collections", kind: "list" } },
   { label: "Saved", location: { tab: "saved" } },
 ];
 
-function DiscoverNavigation({ view, onBrowse, offline }: { view: DiscoverView; onBrowse: (view: DiscoverView) => void; offline: boolean }) {
-  const section = view.tab === "genre" ? "Browse"
+function DiscoverNavigation({ view, onBrowse, offline, compact }: {
+  view: DiscoverView; onBrowse: (view: DiscoverView) => void; offline: boolean; compact?: boolean;
+}) {
+  const section = view.tab === "genre" ? "Overview"
     : view.tab === "feed" ? (view.feed === "week" || view.feed === "month" ? "Trending" : "New books")
     : view.tab === "collection" || (view.tab === "search" && collectionKind(view.kind)) ? "Lists & prompts"
     : NAV_ITEMS.find(({ location }) => location.tab === view.tab)?.label;
-  return <nav aria-label="Discover navigation" className="fl-discover-sidebar">
-    {NAV_ITEMS.filter(({ location }) => !offline || location.tab === "saved").map(({ label, location }) =>
-      <button type="button" key={label} className="fl-text-button" aria-current={section === label ? "page" : undefined}
+  return <nav aria-label={compact ? "Discover sections" : "Discover navigation"} className={compact ? "fl-filter-row fl-discover-nav-row" : "fl-discover-sidebar"}>
+    {NAV_ITEMS.filter(({ label, location }) => (compact ? label !== "New books" && label !== "Lists & prompts" : true) &&
+      (!offline || location.tab === "saved")).map(({ label, location }) =>
+      <button type="button" key={label} className={compact ? "fl-chip" : "fl-text-button"} aria-current={section === label ? "page" : undefined}
+        aria-pressed={compact ? section === label : undefined}
         onClick={() => onBrowse(location)}>{label}</button>)}
   </nav>;
 }
@@ -540,9 +603,15 @@ function GenreLinks({ onBrowse }: { onBrowse: (view: DiscoverView) => void }) {
   </section>;
 }
 
-function CatalogSearch({ initial, onSubmit }: { initial: DiscoverView; onSubmit: (view: DiscoverView) => void }) {
+function CatalogHeader({ initial, searchAvailable, format, onFormat, onSubmit, layout, sort, onLayout }: {
+  initial: DiscoverView; searchAvailable: boolean; format: BrowseFormat; onFormat: (format: BrowseFormat) => void;
+  onSubmit: (view: DiscoverView) => void; layout?: BookLayout; sort?: ReactNode; onLayout: (layout: BookLayout) => void;
+}) {
   const [query, setQuery] = useState(initial.tab === "search" ? initial.query : "");
-  const [kind, setKind] = useState<DiscoverKind>(initial.tab === "search" || initial.tab === "collections" ? initial.kind : "book");
+  const [kind, setKind] = useState<DiscoverKind>(initial.tab === "collections" || (initial.tab === "search" && initial.kind !== "audiobook")
+    ? initial.kind : "book");
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const formId = useId();
   function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const text = discoverQuery(query);
@@ -551,20 +620,28 @@ function CatalogSearch({ initial, onSubmit }: { initial: DiscoverView; onSubmit:
     onSubmit({ tab: "search", kind, query: text });
   }
   return (
-    <form className="fl-discover-search" data-kind={kind} onSubmit={submit}>
-      <div className="fl-search">
-        <Search className="fl-search-icon" size={16} strokeWidth={1.75} aria-hidden />
-        <input type="search" aria-label="Search catalog" placeholder="Search catalog" value={query} maxLength={120}
-          enterKeyHint="search" onChange={(event) => setQuery(event.target.value)} />
-      </div>
-      <div className="fl-discover-search-kind">
-        <select aria-label="Search by" value={kind} onChange={(event) => setKind(event.target.value as DiscoverKind)}>
-          {Object.entries(searchLabels).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-        </select>
-        <ChevronDown size={16} aria-hidden />
-      </div>
-      <button type="submit" className="fl-primary" disabled={!query.trim()}>Search</button>
-    </form>
+    <>
+      <BrowseHeaderRow title="Discover" format={{ value: format, onChange: onFormat }} sort={sort} layout={layout} onLayout={onLayout}
+        gridLabel="Cover view" search={searchAvailable ? (
+          <form id={formId} className="fl-browse-search-form" onSubmit={submit}>
+            <BrowseSearch label="Search catalog" value={query} onChange={setQuery} submit onFocus={() => setOptionsOpen(true)} />
+            <button type="submit" hidden />
+          </form>
+        ) : undefined} />
+      {searchAvailable && (optionsOpen || kind !== "book") ? (
+        <div className="fl-filter-row fl-discover-search-options">
+          <label htmlFor={formId + "-kind"} className="fl-muted-small">Search by</label>
+          <div className="fl-discover-search-kind">
+            <select id={formId + "-kind"} value={kind} onChange={(event) => setKind(event.target.value as DiscoverKind)}>
+              {Object.entries(searchLabels).filter(([value]) => value !== "audiobook")
+                .map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+            <ChevronDown size={16} aria-hidden />
+          </div>
+          <button type="submit" form={formId} className="fl-primary" disabled={!query.trim()}>Search</button>
+        </div>
+      ) : null}
+    </>
   );
 }
 
@@ -612,21 +689,21 @@ function FeaturedLists({ lists, onSelect, onBrowse }: {
   </section>;
 }
 
-function BrowseSection({ title, books, onBook, onBrowse, showOwned, layout, action }: {
+function BrowseSection({ title, books, onBook, onBrowse, showOwned, layout, showAudio, localAudio }: {
   title: string; books: DiscoveryBook[] | null | undefined; onBook: (id: number) => void; onBrowse: () => void;
   layout: BookLayout;
-  action?: ReactNode;
+  showAudio?: boolean;
+  localAudio?: ReadonlySet<number>;
   showOwned?: boolean;
 }) {
   return (
     <section aria-label={title} className="fl-discover-section">
       <div className="fl-discover-section-head">
         <h2>{title}</h2>
-        <span className="fl-grow" />
-        {action}
+
         <button type="button" className="fl-text-button" aria-label={`See all ${title}`} onClick={onBrowse}>See all</button>
       </div>
-      {books?.length ? <BookResults books={books} onBook={onBook} layout={layout} showOwned={showOwned} /> : null}
+      {books?.length ? <BookResults books={books} onBook={onBook} layout={layout} showOwned={showOwned} showAudio={showAudio} localAudio={localAudio} /> : null}
     </section>
   );
 }
@@ -675,10 +752,11 @@ function bookResultId(book: Partial<CatalogCard> & { id: number }) {
   return book.listEntryId ?? book.id;
 }
 
-function BookResults({ books, onBook, layout, showDate = false, showMetadata = false, showOwned = true, showArtwork }: {
+function BookResults({ books, onBook, layout, showDate = false, showMetadata = false, showOwned = true, showArtwork, showAudio, localAudio }: {
   books: (DiscoveryBook & Partial<CatalogCard>)[]; onBook: (id: number) => void;
   layout: BookLayout;
   showDate?: boolean; showMetadata?: boolean; showOwned?: boolean; showArtwork?: boolean;
+  showAudio?: boolean; localAudio?: ReadonlySet<number>;
 }) {
   const list = layout === "list";
   return (
@@ -696,6 +774,7 @@ function BookResults({ books, onBook, layout, showDate = false, showMetadata = f
             </small> : null}
             {showDate && book.ebookDate ? <small className="fl-muted-small">{dates.format(new Date(book.ebookDate + "T00:00:00Z"))}</small> : null}
             {showMetadata ? <ExploreBookMetadata book={book} /> : null}
+            {showAudio && book.audioEdition ? <small className="fl-muted-small">{localAudio?.has(book.id) ? "In audio library" : "Audiobook edition"}</small> : null}
             {showOwned && book.owned ? <small className={list ? "fl-muted-small" : "sr-only"}>In library</small> : null}
           </span>
           {list ? <ChevronRight className="fl-list-chevron" size={16} aria-hidden /> : null}
@@ -714,11 +793,34 @@ function ExploreBookMetadata({ book }: { book: Partial<CatalogCard> }) {
   return parts.length ? <small className="fl-muted-small">{parts.join(" · ")}</small> : null;
 }
 
-function BookDetails({ book, saved, saving, offline, notice, onSave, onFind, onSeries, onTag }: {
+function BookDetails({ book, saved, saving, offline, notice, onSave, canRequest, onFind, onFindAudio, onSeries, onTag, recordings, canListen, onListen }: {
   book: CatalogBook; saved: boolean; saving: boolean; offline: boolean; notice: string;
+  canRequest: boolean;
   onSave: () => void; onFind?: (book: BookSuggestion, opener: HTMLButtonElement) => void; onSeries: (id: number) => void;
   onTag: (tag: ExploreTag) => void;
+  onFindAudio?: (book: BookSuggestion, opener: HTMLButtonElement) => void;
+  recordings: readonly Audiobook[];
+  canListen: (book: Audiobook) => boolean;
+  onListen: (id: string) => void;
 }) {
+  const [requestState, setRequestState] = useState<"idle" | "sending" | "sent">("idle");
+  const [requestError, setRequestError] = useState("");
+
+  async function requestBook() {
+    setRequestState("sending");
+    setRequestError("");
+    try {
+      await getJson("/api/book-requests", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "create", catalogBookId: book.id }),
+      });
+      setRequestState("sent");
+    } catch (failure) {
+      setRequestError(failure instanceof Error ? failure.message : "Couldn’t request this book.");
+      setRequestState("idle");
+    }
+  }
+
   return (
     <article className="fl-discover-detail">
       <div className="fl-discover-book-head">
@@ -731,15 +833,29 @@ function BookDetails({ book, saved, saving, offline, notice, onSave, onFind, onS
             {book.ebookDate ? <><dt>English ebook release</dt><dd>{dates.format(new Date(book.ebookDate + "T00:00:00Z"))}</dd></> : null}
           </dl>
           {book.owned ? <p className="fl-muted-small">In library</p> : null}
+          {book.audioEdition ? <p className="fl-muted-small">{book.audioEdition.duration
+            ? `Audiobook edition · ${Math.round(book.audioEdition.duration / 60)} min` : "Audiobook edition"}</p> : null}
         </div>
       </div>
       <div className="fl-discover-actions">
+        {recordings.map((recording) => <button type="button" className="fl-primary" key={recording.id}
+          disabled={!canListen(recording)} onClick={() => onListen(recording.id)}>
+          {recordings.length === 1 ? "Listen in FireLight" : `Listen · ${recording.narrator ?? recording.title}`}
+        </button>)}
         {onFind ? <button type="button" className="fl-primary" disabled={offline}
           onClick={(event) => onFind(book, event.currentTarget)}>Find releases</button> : null}
+        {onFindAudio ? <button type="button" className="fl-primary" disabled={offline}
+          onClick={(event) => onFindAudio(book, event.currentTarget)}>Find audiobook releases</button> : null}
+        {canRequest && !book.owned ? <button type="button" className="fl-primary"
+          disabled={offline || requestState !== "idle"} onClick={() => void requestBook()}>
+          {requestState === "sent" ? "Book requested" : requestState === "sending" ? "Sending request…" : "Request book"}
+        </button> : null}
         <button type="button" className="fl-chip" disabled={offline || saving} aria-pressed={saved}
           onClick={onSave}>{saving ? "Saving…" : saved ? "Remove from Saved" : "Save for later"}</button>
       </div>
       {notice ? <p role="alert">{notice}</p> : null}
+      {requestError ? <p role="alert">{requestError}</p> : null}
+      {requestState === "sent" ? <p role="status">Request sent to your administrator.</p> : null}
       {!offline && book.tags?.length ? <section aria-label="Explore by tag">
         <h3 className="fl-sheet-label">Explore by tag</h3>
         <div className="fl-explore-chips">

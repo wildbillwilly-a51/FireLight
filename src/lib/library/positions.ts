@@ -4,7 +4,7 @@
 // is last-write-wins; each bookmark is last-write-wins by its own id, and a
 // delete is a tombstone so it reaches every device.
 
-import { canSee, type Reader } from "../accounts/users.ts";
+import { canSeeBook, type Reader } from "../accounts/users.ts";
 import { nowIso, transaction, type Database } from "../db/database.ts";
 import { sha256Hex } from "../hash.ts";
 import type { Anchor } from "../reader/anchor.ts";
@@ -158,7 +158,7 @@ function applyOne(db: Database, op: Operation, reader: Reader): { status: Operat
   // A book this reader may not see is answered exactly like a book that does not exist.
   const book = op.kind === "position" ? op.anchor.book : op.kind === "bookmark" ? op.bookmark.book : op.shelf.book;
   const source = bookSource(db, book);
-  if (!source || !canSee(reader.sources, source)) return { status: "rejected", reason: "unknown_book" };
+  if (!source || !canSeeBook(reader, book, source)) return { status: "rejected", reason: "unknown_book" };
   if (op.kind === "position") {
     const { anchor } = op;
     const current = db.prepare(
@@ -249,10 +249,10 @@ const SOURCE_OF_BOOK = "(SELECT s.source_id FROM books b JOIN series s ON s.id =
 /** Every device's latest place, newest first, for books the reader may still see. */
 export function listPositions(db: Database, reader: Reader): StoredPosition[] {
   const rows = db.prepare(
-    `SELECT anchor_json, ${SOURCE_OF_BOOK} AS source_id FROM positions WHERE owner_id = ? ORDER BY updated_at DESC`,
-  ).all(reader.id) as Array<{ anchor_json: string; source_id: string | null }>;
+    `SELECT book_id, anchor_json, ${SOURCE_OF_BOOK} AS source_id FROM positions WHERE owner_id = ? ORDER BY updated_at DESC`,
+  ).all(reader.id) as Array<{ book_id: string; anchor_json: string; source_id: string | null }>;
   return rows
-    .filter((row) => row.source_id !== null && canSee(reader.sources, row.source_id))
+    .filter((row) => row.source_id !== null && canSeeBook(reader, row.book_id, row.source_id))
     .map((row) => JSON.parse(row.anchor_json) as StoredPosition);
 }
 
@@ -266,7 +266,7 @@ export function listBookmarks(db: Database, reader: Reader): Bookmark[] {
     `SELECT id, book_id, anchor_json, label, quote, device_id, device_label, created_at, updated_at, deleted_at, ${SOURCE_OF_BOOK} AS source_id
      FROM bookmarks WHERE owner_id = ? AND kind = 'bookmark' ORDER BY updated_at`,
   ).all(reader.id) as Array<Record<string, string | null>>;
-  return rows.filter((row) => row.source_id !== null && canSee(reader.sources, row.source_id as string)).map((row) => ({
+  return rows.filter((row) => row.source_id !== null && canSeeBook(reader, row.book_id as string, row.source_id as string)).map((row) => ({
     id: row.id as string,
     book: row.book_id as string,
     anchor: JSON.parse(row.anchor_json as string) as Anchor,
@@ -286,7 +286,7 @@ export function listShelf(db: Database, reader: Reader): ShelfEntry[] {
     `SELECT book_id, removed_at, device_id, updated_at, ${SOURCE_OF_BOOK} AS source_id FROM shelf WHERE owner_id = ? ORDER BY updated_at`,
   ).all(reader.id) as Array<{ book_id: string; removed_at: string | null; device_id: string; updated_at: string; source_id: string | null }>;
   return rows
-    .filter((row) => row.source_id !== null && canSee(reader.sources, row.source_id))
+    .filter((row) => row.source_id !== null && canSeeBook(reader, row.book_id, row.source_id))
     .map((row) => ({ book: row.book_id, removedAt: row.removed_at, device: row.device_id, updatedAt: row.updated_at }));
 }
 

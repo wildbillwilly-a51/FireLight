@@ -8,6 +8,8 @@
 // and uses The Lantern Road, so the places those tests rely on are untouched.
 
 import { devices, expect, test, type Browser, type Page } from "@playwright/test";
+import { TEXT_SIZE } from "../../src/lib/reader/settings.ts";
+import { showReadingControls as showControls } from "./reader-controls.ts";
 
 const SHOTS = "test-results/screens";
 const BOOK = "The Lantern Road";
@@ -45,15 +47,6 @@ async function openBook(page: Page) {
   await expect(page.locator(".fl-reader")).toHaveAttribute("data-place", /^\d+:\d+:\d+$/);
 }
 
-async function showControls(page: Page) {
-  if (await page.locator(".fl-reader-top").isVisible()) return;
-  // The middle of the page (page mode) or of the text (scroll mode).
-  const zone = page.getByRole("button", { name: "Show or hide reading controls" });
-  if (await zone.count()) await zone.click();
-  else await page.getByRole("button", { name: "Reading position" }).click();
-  await expect(page.locator(".fl-reader-top")).toBeVisible();
-}
-
 function place(page: Page) {
   return page.locator(".fl-reader").getAttribute("data-place");
 }
@@ -84,6 +77,7 @@ async function jumpToChapter(page: Page, chapter: number) {
 
 test("the display menu changes the page live and keeps the reader's place", async ({ page }) => {
   await openBook(page);
+  await showControls(page);
   await page.getByRole("button", { name: "Switch to pages" }).click();
   await expect(page.locator(".fl-reader")).toHaveAttribute("data-page", /^\d+:\d+:\d+$/);
   for (let turn = 0; turn < 3; turn += 1) await page.keyboard.press("ArrowRight");
@@ -105,15 +99,23 @@ test("the display menu changes the page live and keeps the reader's place", asyn
 
   await menu.getByRole("button", { name: "Sepia theme" }).click();
   await expect(reader).toHaveAttribute("data-reading-theme", "sepia");
-  await menu.getByRole("switch", { name: "High contrast" }).click();
+  await expect(menu).toHaveCSS("background-color", "rgb(244, 235, 217)");
+  await expect(page.locator(".fl-reader-top")).toHaveCSS("background-color", "rgb(244, 235, 217)");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+  const contrast = menu.getByRole("group", { name: "Contrast" });
+  await expect(contrast.getByRole("button", { name: "Soft" })).toHaveCount(0);
+  await contrast.getByRole("button", { name: "High" }).click();
   await expect(reader).toHaveAttribute("data-contrast", "high");
   for (let step = 0; step < 4; step += 1) await menu.getByRole("button", { name: "Larger text" }).click();
   await expect(menu.getByLabel("Text size")).toHaveText("22");
   await expect.poll(() => track.evaluate((element) => getComputedStyle(element).fontSize)).toBe("22px");
 
-  // Font, spacing, margins and justify are under "More options".
+  // Font, weight, spacing, margins and justify are under "More options".
   await expect(menu.getByRole("button", { name: "Lexend font" })).toHaveCount(0);
   await menu.getByRole("button", { name: "More options" }).click();
+  await menu.getByRole("group", { name: "Text weight" }).getByRole("button", { name: "Medium" }).click();
+  await expect(track).toHaveCSS("font-weight", "450");
+  await expect(reader).toHaveAttribute("data-place", where!);
   await menu.getByRole("button", { name: "Lexend font" }).click();
   await expect.poll(() => track.evaluate((element) => getComputedStyle(element).fontFamily)).toContain("Lexend");
   expect(await page.evaluate(() => document.fonts.check("1em Lexend"))).toBe(true);
@@ -144,6 +146,90 @@ test("the display menu changes the page live and keeps the reader's place", asyn
   await expect(reader).toHaveAttribute("data-mode", "pages");
   await expect(reader).toHaveAttribute("data-place", where!);
   await expect.poll(() => track.evaluate((element) => getComputedStyle(element).fontFamily)).toContain("Lexend");
+  await expect(track).toHaveCSS("font-weight", "450");
+});
+
+test("large type, fine spacing and softened prose work in the reader", async ({ page }) => {
+  await page.addInitScript((size) => {
+    if (!localStorage.getItem("firelight.reader")) {
+      localStorage.setItem("firelight.reader", JSON.stringify({ size, mode: "pages", theme: "sepia" }));
+    }
+  }, TEXT_SIZE.max - 1);
+  await openBook(page);
+  const reader = page.locator(".fl-reader");
+  const track = page.locator(".fl-page-track");
+  const trigger = page.getByRole("button", { name: "Display settings" });
+  const menu = page.getByRole("dialog", { name: "Display settings" });
+  await expect(reader).toHaveAttribute("data-page", /^\d+:\d+:\d+$/);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const previousPage = await reader.getAttribute("data-page");
+  await page.getByRole("button", { name: "Next page" }).click();
+  await expect(reader).not.toHaveAttribute("data-page", previousPage!);
+  await expect(track).toHaveCSS("transition-duration", "0s");
+  const where = await place(page);
+
+  await showControls(page);
+  await trigger.click();
+  const larger = menu.getByRole("button", { name: "Larger text" });
+  await larger.click();
+  await expect(larger).toBeDisabled();
+  await expect(track).toHaveCSS("font-size", `${TEXT_SIZE.max}px`);
+  await menu.getByRole("button", { name: "More options" }).click();
+  await menu.getByRole("button", { name: "Increase line spacing" }).click();
+  await expect(menu.getByLabel("Line height")).toHaveText("1.67");
+  await expect(track).toHaveCSS("line-height", "66.8px");
+  await expect(reader).toHaveAttribute("data-place", where!);
+
+  const paginated = await track.elementHandle();
+  const originalProse = await track.evaluate((element) => getComputedStyle(element).color);
+  const controlsColor = await menu.evaluate((element) => getComputedStyle(element).color);
+  const softer = menu.getByRole("button", { name: "More text softness" });
+  for (let step = 0; step < 5; step += 1) await softer.click();
+  await expect(softer).toBeDisabled();
+  await expect(track).not.toHaveCSS("color", originalProse);
+  await expect(menu).toHaveCSS("color", controlsColor);
+  expect(await paginated!.evaluate((element) => element.isConnected)).toBe(true);
+  const contrast = await track.evaluate((element) => {
+    const canvas = document.createElement("canvas");
+    const pixel = canvas.getContext("2d")!;
+    const luminance = (color: string) => {
+      pixel.fillStyle = color;
+      pixel.fillRect(0, 0, 1, 1);
+      const [red, green, blue] = pixel.getImageData(0, 0, 1, 1).data;
+      const linear = (channel: number) => {
+        const value = channel / 255;
+        return value <= 0.04045 ? value / 12.92 : ((value + 0.055) / 1.055) ** 2.4;
+      };
+      return 0.2126 * linear(red) + 0.7152 * linear(green) + 0.0722 * linear(blue);
+    };
+    const foreground = luminance(getComputedStyle(element).color);
+    const background = luminance(getComputedStyle(element.closest(".fl-reader")!).backgroundColor);
+    return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+  });
+  expect(contrast).toBeGreaterThanOrEqual(4.5);
+  await page.screenshot({ path: `${SHOTS}/display-reading-adjustments.png` });
+
+  await page.mouse.click(30, page.viewportSize()!.height / 2);
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(reader).toHaveAttribute("data-place", where!);
+  await page.reload();
+  await expect(track).toHaveCSS("font-size", `${TEXT_SIZE.max}px`);
+  await expect(track).toHaveCSS("line-height", "66.8px");
+  await expect(track).not.toHaveCSS("color", originalProse);
+  await showControls(page);
+  await trigger.click();
+  await menu.getByRole("button", { name: "More options" }).click();
+  await expect(menu.getByLabel("Text softness level")).toHaveText("5");
+  const reset = menu.getByRole("button", { name: "Reset text softness" });
+  await reset.focus();
+  await reset.press("Enter");
+  await expect(reset).toBeFocused();
+  await expect(track).toHaveCSS("color", originalProse);
+  await menu.getByRole("button", { name: "Close display settings" }).click();
+  await expect(menu).toBeHidden();
+  await expect(trigger).toBeFocused();
+  await expect(reader).toHaveAttribute("data-place", where!);
 });
 
 test("light and dark in the reader are the library's light/dark button", async ({ page }) => {
@@ -157,21 +243,91 @@ test("light and dark in the reader are the library's light/dark button", async (
   await menu.getByRole("button", { name: "Light theme" }).click();
   await expect(reader).toHaveAttribute("data-reading-theme", "light");
   await expect(html).toHaveAttribute("data-theme", "light");
-  await page.keyboard.press("Escape");
+
+  await menu.getByRole("button", { name: "Black theme" }).click();
+  await expect(reader).toHaveAttribute("data-reading-theme", "black");
+  await expect(menu).toHaveCSS("background-color", "rgb(16, 16, 15)");
+  await expect(page.locator(".fl-reader-top")).toHaveCSS("background-color", "rgb(16, 16, 15)");
+  await expect(html).toHaveAttribute("data-theme", "light");
+  await menu.getByRole("group", { name: "Contrast" }).getByRole("button", { name: "Soft" }).click();
+  await expect(reader).toHaveCSS("color", "rgb(177, 171, 162)");
+  await menu.getByRole("button", { name: "Close display settings" }).click();
   await expect(menu).toBeHidden();
+  await expect(page.getByRole("button", { name: "Display settings" })).toBeFocused();
 
   // The library shows light too, and its button still switches both.
   await page.getByRole("button", { name: "Back to library" }).click();
-  const toggle = page.getByRole("button", { name: "Switch to dark" });
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  const toggle = page.getByRole("menuitem", { name: "Switch to dark" });
   await expect(toggle).toBeVisible();
+  await expect(html).not.toHaveAttribute("data-reading-theme", "black");
   await toggle.click();
   await expect(html).toHaveAttribute("data-theme", "dark");
   await page.getByRole("button", { name: new RegExp(`^${BOOK},`) }).first().click();
+  await expect(reader).toHaveAttribute("data-reading-theme", "black");
+  await showControls(page);
+  await page.getByRole("button", { name: "Display settings" }).click();
+  await menu.getByRole("button", { name: "Dark theme" }).click();
   await expect(reader).toHaveAttribute("data-reading-theme", "dark");
 });
 
+test("every reader palette colors the whole reader and restores the library", async ({ page }) => {
+  await page.goto("/");
+  const root = page.locator("html");
+  const reader = page.locator(".fl-reader");
+  const header = page.locator(".fl-reader-top");
+  const displayTrigger = page.getByRole("button", { name: "Display settings" });
+  const display = page.getByRole("dialog", { name: "Display settings" });
+  const contents = page.getByRole("dialog", { name: "Contents and bookmarks" });
+  const themeColors = page.locator('meta[name="theme-color"]');
+  const libraryColors = await themeColors.evaluateAll((tags) => tags.map((tag) => tag.getAttribute("content")));
+  await openBook(page);
+  const where = await place(page);
+  const palettes = [
+    { name: "Light", background: "rgb(251, 249, 245)", panel: "rgb(248, 246, 242)", scheme: "light" },
+    { name: "Black", background: "rgb(0, 0, 0)", panel: "rgb(16, 16, 15)", scheme: "dark" },
+    { name: "Dark", background: "rgb(36, 34, 32)", panel: "rgb(42, 40, 37)", scheme: "dark" },
+    { name: "Paper", background: "rgb(229, 227, 224)", panel: "rgb(231, 229, 226)", scheme: "light" },
+    { name: "Sepia", background: "rgb(243, 233, 214)", panel: "rgb(244, 235, 217)", scheme: "light" },
+    { name: "Sage", background: "rgb(220, 232, 220)", panel: "rgb(223, 234, 223)", scheme: "light" },
+  ];
+
+  for (const { name, background, panel, scheme } of palettes) {
+    await showControls(page);
+    await displayTrigger.click();
+    await display.getByRole("button", { name: name + " theme", exact: true }).click();
+    const theme = name.toLowerCase();
+    await expect(root).toHaveAttribute("data-reading-theme", theme);
+    await expect(root).toHaveAttribute("data-theme", name === "Light" || name === "Black" ? "light" : "dark");
+    await expect(root).toHaveCSS("color-scheme", scheme);
+    for (const pageSurface of [root, page.locator("body"), reader]) await expect(pageSurface).toHaveCSS("background-color", background);
+    expect(await themeColors.evaluateAll((tags) => tags.map((tag) => tag.getAttribute("content")))).toEqual(
+      libraryColors.map(() => background),
+    );
+    for (const control of [header, page.locator(".fl-reader-bottom"), page.locator(".fl-position-panel"), display]) {
+      await expect(control).toHaveCSS("background-color", panel);
+    }
+    await display.getByRole("button", { name: "Close display settings" }).click();
+    await expect(displayTrigger).toBeFocused();
+    await page.getByRole("button", { name: "Contents and bookmarks" }).click();
+    await expect(contents).toHaveCSS("background-color", panel);
+    await contents.getByRole("button", { name: "Close", exact: true }).click();
+    await expect(contents).toBeHidden();
+    expect(await place(page)).toBe(where);
+  }
+
+  await page.goBack();
+  await expect(reader).toHaveCount(0);
+  await expect(page.locator("html[data-reading-theme]")).toHaveCount(0);
+  await expect(root).toHaveCSS("background-color", "rgb(36, 34, 32)");
+  await expect(page.locator("body")).toHaveCSS("background-color", "rgb(36, 34, 32)");
+  expect(await themeColors.evaluateAll((tags) => tags.map((tag) => tag.getAttribute("content")))).toEqual(libraryColors);
+});
+
+
 test("bookmarks: add, list, jump to, remove, and sync to another device", async ({ page, browser }) => {
   await openBook(page);
+  await showControls(page);
   await page.getByRole("button", { name: "Switch to pages" }).click();
   await jumpToChapter(page, 2);
   await expect(page.locator(".fl-reader")).toHaveAttribute("data-page", /^2:1:\d+$/);
@@ -230,7 +386,13 @@ test("bookmarks: add, list, jump to, remove, and sync to another device", async 
 
 test("another device's newer place is offered once, until that device moves again", async ({ page, browser }) => {
   await openBook(page);
+  await showControls(page);
+  await page.getByRole("button", { name: "Display settings" }).click();
+  const display = page.getByRole("dialog", { name: "Display settings" });
+  await display.getByRole("button", { name: "Sage theme" }).click();
+  await display.getByRole("button", { name: "Close display settings" }).click();
   // Page view, so a key that leaked past the prompt would turn the page.
+  await showControls(page);
   await page.getByRole("button", { name: "Switch to pages" }).click();
   await expect(page.locator(".fl-reader")).toHaveAttribute("data-page", /^\d+:\d+:\d+$/);
   let uploaded = nextUpload(page);
@@ -249,6 +411,7 @@ test("another device's newer place is offered once, until that device moves agai
   const prompt = page.getByRole("dialog", { name: /You read further on your/ });
   await expect(prompt).toBeVisible();
   await expect(prompt).toContainText("Chapter 6");
+  await expect(prompt).toHaveCSS("background-color", "rgb(223, 234, 223)");
   await page.screenshot({ path: `${SHOTS}/prompt-other-device.png` });
 
   // The keyboard stays in the prompt, and its keys never turn the page behind it.
@@ -290,7 +453,8 @@ test("another device's newer place is offered once, until that device moves agai
 test("downloads can be removed for one series or all at once", async ({ page }) => {
   await openBook(page);
   // Back from the book: the collection page, where "Remove download" is.
-  await page.getByRole("button", { name: "Library" }).click();
+  await showControls(page);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await expect(page.locator(".fl-collection-title")).toHaveText(BOOK);
   const series = page.locator(".fl-app");
   await expect(series.getByRole("img", { name: "Available offline" }).first()).toBeVisible({ timeout: 60_000 });
@@ -306,7 +470,8 @@ test("downloads can be removed for one series or all at once", async ({ page }) 
 
   // Opening a book downloads its series again.
   await openBook(page);
-  await page.getByRole("button", { name: "Library" }).click();
+  await showControls(page);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await expect(series.getByRole("img", { name: "Available offline" }).first()).toBeVisible({ timeout: 60_000 });
 
   await page.getByRole("button", { name: "More" }).click();
@@ -359,6 +524,7 @@ function focusVisible(page: Page) {
 
 test("the keyboard stays inside the reader's menus and sheets, and their keys never turn the page", async ({ page }) => {
   await openBook(page);
+  await showControls(page);
   await page.getByRole("button", { name: "Switch to pages" }).click();
   await expect(page.locator(".fl-reader")).toHaveAttribute("data-page", /^\d+:\d+:\d+$/);
   await page.waitForTimeout(400);
@@ -395,11 +561,10 @@ test("the keyboard stays inside the reader's menus and sheets, and their keys ne
     await page.waitForTimeout(300);
     expect(await place(page)).toBe(where);
     await expect(page.locator(".fl-reader")).toHaveAttribute("data-page", shown!);
-    // Escape closes it; the display menu returns to "Aa" (the contents sheet
-    // hides the top bar when it opens, so its button cannot take focus back).
+    // Escape closes the dialog and returns focus to its own opener.
     await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
-    if (name === "Display settings") await expect(opener).toBeFocused();
+    await expect(opener).toBeFocused();
   }
 
   // Changing a setting from the keyboard keeps focus on that control.
@@ -432,7 +597,7 @@ test("the keyboard stays inside the reader's menus and sheets, and their keys ne
   for (const button of ["Larger text", "Smaller text"]) {
     const control = menu.getByRole("button", { name: button });
     await control.focus();
-    for (let step = 0; step < 20 && (await control.isEnabled()); step += 1) await page.keyboard.press("Enter");
+    for (let step = TEXT_SIZE.min; step < TEXT_SIZE.max && (await control.isEnabled()); step += 1) await page.keyboard.press("Enter");
     await expect(control).toBeDisabled();
     const pageNow = await page.locator(".fl-reader").getAttribute("data-page");
     for (const key of ["ArrowRight", "ArrowRight", "PageDown"]) await page.keyboard.press(key);
@@ -455,7 +620,7 @@ test("Tab past the library's drop-downs closes them; a tap on a sort choice stil
   await sortButton.click();
   await expect(page.getByRole("menuitemradio", { name: "Library order" })).toBeFocused();
   await page.keyboard.press("End");
-  await expect(page.getByRole("menuitem", { name: "Done" })).toBeFocused();
+  await expect(page.getByRole("menuitem", { name: "Close" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(sortMenu).toHaveCount(0);
 
@@ -470,27 +635,24 @@ test("Tab past the library's drop-downs closes them; a tap on a sort choice stil
   // After the arrows moved focus, a tap on another choice still picks it and keeps the menu open.
   await sortButton.click();
   await page.keyboard.press("ArrowDown");
-  await expect(page.getByRole("menuitemradio", { name: "Last read" })).toBeFocused();
+  await expect(page.getByRole("menuitemradio", { name: "Recent activity" })).toBeFocused();
   await page.getByRole("menuitemradio", { name: "Title" }).click();
   await expect(page.getByRole("menuitemradio", { name: "Title" })).toHaveAttribute("aria-checked", "true");
   await expect(sortMenu).toBeVisible();
-  await page.getByRole("menuitem", { name: "Done" }).click();
+  await page.getByRole("menuitem", { name: "Close" }).click();
   await expect(sortMenu).toHaveCount(0);
 
-  // The More menu: Tab out of its last item.
-  const more = page.getByRole("button", { name: "More" });
+  // The shared More sheet contains keyboard focus until it is dismissed.
+  const more = page.getByRole("button", { name: "More", exact: true });
+  const moreMenu = page.getByRole("menu", { name: "More options" });
   await more.click();
-  const moreMenu = page.locator(".fl-menu[role=menu]").filter({ hasText: "Sync now" });
   await expect(moreMenu).toBeVisible();
-  await moreMenu.getByRole("menuitem", { name: "Done" }).focus();
+  await moreMenu.getByRole("menuitem", { name: "Close" }).focus();
   await page.keyboard.press("Tab");
-  await expect(moreMenu).toHaveCount(0);
-  // Backwards from inside onto More keeps it; past More closes it.
-  await more.click();
-  await page.getByRole("menuitemcheckbox", { name: "Show archived books" }).focus();
+  await expect(moreMenu.getByRole("menuitemcheckbox", { name: "Show archived books" })).toBeFocused();
   await page.keyboard.press("Shift+Tab");
+  await expect(moreMenu.getByRole("menuitem", { name: "Close" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(moreMenu).toHaveCount(0);
   await expect(more).toBeFocused();
-  await expect(moreMenu).toBeVisible();
-  await page.keyboard.press("Shift+Tab");
-  await expect(moreMenu).toHaveCount(0);
 });

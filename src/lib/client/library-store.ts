@@ -2,6 +2,10 @@
 // sync loop with FireLight's server (docs/architecture.md "Offline and sync").
 
 import type { ShelfEntry } from "../library/positions.ts";
+import type { Audiobook } from "../audiobook.ts";
+import { pendingAudiobook, removeAudioDownload, syncAudiobooks } from "./audiobook.ts";
+import { pendingMyReads, syncMyReads } from "./my-reads.ts";
+import type { ManagedReader } from "../accounts/reader-profile.ts";
 import type { ManifestBook, ManifestSeries } from "../library/queries.ts";
 import type { CollectionAction, CollectionCatalog, NamedCollection } from "../library/collections.ts";
 import type { Anchor } from "../reader/anchor.ts";
@@ -14,6 +18,7 @@ import {
   readerChanged,
   startSignOut,
   stopped,
+  updateManagedPolicy,
 } from "./account.ts";
 import { device } from "./device.ts";
 import {
@@ -54,12 +59,20 @@ export type ManifestSource = {
   notices?: string[];
 };
 
+export function manifestAudiobooks(manifest: Manifest | null | undefined): Audiobook[] {
+  return manifest?.managed ? [] : manifest?.audiobooks ?? (manifest?.audiobook ? [manifest.audiobook] : []);
+}
+
 export type Manifest = {
   generatedAt: string;
+  managed?: ManagedReader | null;
   source: { kind: string; lastSyncAt: string | null; problem: string | null };
   /** Each enabled source's status (phase 5; absent from an older cached manifest). */
   sources?: ManifestSource[];
   series: ManifestSeries[];
+  audiobook?: Audiobook | null;
+  audiobooks?: Audiobook[];
+  audiobooksHeld?: string[];
   withdrawn?: string[];
   restorable?: Array<{ id: string; title: string; author: string | null }>;
   collections?: NamedCollection[];
@@ -80,6 +93,8 @@ export type Snapshot = {
   /** Chapter count the reader has seen per book, for "new" badges. */
   seen: Record<string, number>;
   phase: SyncPhase;
+  /** A complete sync in this page, independent of the device's saved sync time. */
+  syncedThisVisit: boolean;
   lastSyncAt: string | null;
   message: string | null;
   /** Chapters still to download in the current sync. */
@@ -108,6 +123,8 @@ class AccountDisabled extends Error {}
 class Stopped extends Error {}
 
 const listeners = new Set<(snapshot: Snapshot) => void>();
+// The device can lose its network connection while this session is blocked.
+let authBlocked = false;
 let snapshot: Snapshot = {
   ready: false,
   manifest: null,
@@ -117,6 +134,7 @@ let snapshot: Snapshot = {
   local: new Map(),
   seen: {},
   phase: "starting",
+  syncedThisVisit: false,
   lastSyncAt: null,
   message: null,
   pending: 0,
@@ -143,11 +161,18 @@ export function current(): Snapshot {
   return snapshot;
 }
 
+function signInRequired(): never {
+  authBlocked = true;
+  update({ phase: "signed-out", message: null, pending: 0 });
+  throw new SessionExpired();
+}
+
 let initializing: Promise<void> | null = null;
 
 /** Loads everything stored on this device. Safe to call more than once. */
-export function init(): Promise<void> {
+export function init(expired = false): Promise<void> {
   initializing ??= (async () => {
+    authBlocked ||= expired;
     const [manifest, positions, downloads, seen, local, lastSyncAt, bookmarks, dismissed, installed, shelf] = await Promise.all([
       kvGet<Manifest>("manifest"),
       allPositions(),
@@ -172,7 +197,7 @@ export function init(): Promise<void> {
       dismissed: dismissed ?? {},
       installed: installed ?? {},
       shelf: shelf ?? {},
-      phase: navigator.onLine ? "idle" : "offline",
+      phase: !navigator.onLine ? "offline" : authBlocked ? "signed-out" : "idle",
     });
   })();
   return initializing;
@@ -205,7 +230,7 @@ export async function api(path: string, init?: RequestInit, timeoutMs = 20_000):
   }
   if (stopped()) throw new Stopped();
   // the sign-in proxy answers an expired session with a redirect to its sign-in page.
-  if (response.type === "opaqueredirect" || response.status === 401) throw new SessionExpired();
+  if (response.type === "opaqueredirect" || response.status === 401) signInRequired();
   if (response.status === 409 || response.status === 428 || response.status === 403) {
     const body = (await response.clone().json().catch(() => null)) as { code?: string } | null;
     if (body?.code === "account_changed" || body?.code === "account_required") {
@@ -214,7 +239,7 @@ export async function api(path: string, init?: RequestInit, timeoutMs = 20_000):
     }
     if (body?.code === "account_disabled") throw new AccountDisabled();
     // The proxy refused this sign-in outright (not allowed to use FireLight).
-    if (response.status === 403 && !body?.code) throw new SessionExpired();
+    if (response.status === 403 && !body?.code) signInRequired();
   }
   if (response.status === 502 || response.status === 503 || response.status === 504) throw new Unreachable();
   return response;
@@ -464,19 +489,50 @@ async function installWhole(series: ManifestSeries, book: ManifestBook, progress
   update({ installed, local: await chapterHashes() });
 }
 
+async function readRemote(): Promise<Remote> {
+  const response = await api("/api/sync");
+  if (!response.ok) throw new Error("Reading places could not be refreshed.");
+  const body = (await response.json()) as Partial<Remote>;
+  return { positions: body.positions ?? [], bookmarks: body.bookmarks ?? [], shelf: body.shelf ?? [] };
+}
+
 async function fullSync(): Promise<void> {
-  const remote = (await pushOutbox()) ?? (await (async (): Promise<Remote> => {
-    const response = await api("/api/sync");
-    if (!response.ok) throw new Error("Reading places could not be refreshed.");
-    const body = (await response.json()) as Partial<Remote>;
-    return { positions: body.positions ?? [], bookmarks: body.bookmarks ?? [], shelf: body.shelf ?? [] };
-  })());
+  // A shared sign-in may have recovered in another window. Check before
+  // sending queued progress again, and keep it on the device until confirmed.
+  let checked: Remote | null = null;
+  if (authBlocked) {
+    checked = await readRemote();
+    authBlocked = false;
+    update({ phase: "syncing", message: null });
+  }
+  const remote = (await pushOutbox()) ?? checked ?? (await readRemote());
   await adoptRemote(remote);
 
   const response = await api("/api/library?refresh=1&formats=prose,blocks1");
   if (!response.ok) throw new Error("The library could not be refreshed.");
   const manifest = (await response.json()) as Manifest;
+  if (manifest.managed !== undefined) updateManagedPolicy(manifest.managed);
   const previous = await kvGet<Manifest>("manifest");
+  const legacyHeld = manifest.audiobook === undefined;
+  // Older servers and temporarily unavailable media omit the field. An explicit
+  // null is the server's decision to remove access, so only that clears the pilot.
+  if (!manifest.managed) {
+    if (manifest.audiobook === undefined) manifest.audiobook = previous?.audiobook;
+    const cached = previous ? manifestAudiobooks(previous) : [];
+    if (manifest.audiobooks) {
+      const held = new Set(manifest.audiobooksHeld);
+      const currentIds = new Set(manifest.audiobooks.map(({ id }) => id));
+      manifest.audiobooks.push(...cached.filter(({ id, holdKey }) => !currentIds.has(id) &&
+        ((holdKey && held.has(holdKey)) || (legacyHeld && previous?.audiobook?.id === id))));
+    } else if (manifest.audiobooksHeld) {
+      // An unavailable catalog directory is distinct from an empty, valid directory.
+      manifest.audiobooks = cached.filter(({ id }) => id !== previous?.audiobook?.id || manifest.audiobook !== null);
+      if (manifest.audiobook) {
+        const legacy = manifest.audiobook;
+        manifest.audiobooks = [legacy, ...manifest.audiobooks.filter(({ id }) => id !== legacy.id)];
+      }
+    }
+  }
   await kvSet("manifest", manifest);
   await removeWithdrawn(previous ?? null, manifest);
 
@@ -501,7 +557,8 @@ async function fullSync(): Promise<void> {
  * A source this reader may no longer see (an admin removed the grant): its
  * downloaded books leave this device on the next sync. Ordinary removals
  * (a book file deleted from the folder) keep their downloaded copy, as
- * before. Copies on a device that never syncs again cannot be recalled.
+ * before for unrestricted readers. Managed readers only keep copies of editions
+ * in the current manifest. Copies on a disconnected device cannot be recalled.
  */
 async function removeWithdrawn(previous: Manifest | null, manifest: Manifest): Promise<void> {
   if (!manifest.sources) return;
@@ -509,6 +566,9 @@ async function removeWithdrawn(previous: Manifest | null, manifest: Manifest): P
   const visibleIds = new Set(manifest.sources.map((source) => source.id));
   const installed = (await kvGet<Record<string, InstalledBook>>("installed")) ?? {};
   const before = (await kvGet<string[]>("downloads")) ?? [];
+  const allowed = manifest.managed
+    ? new Map(manifest.series.flatMap(({ books }) => books.map((book) => [book.id, book.revision] as const)))
+    : null;
   // Book files: their installed copy records its source.
   const marked = new Set(manifest.withdrawn ?? []);
   const withdrawn = new Set(before.filter(id => marked.has(id)));
@@ -516,11 +576,16 @@ async function removeWithdrawn(previous: Manifest | null, manifest: Manifest): P
     const sourceGone = entry.series.sourceId ? !visibleIds.has(entry.series.sourceId) : !visible.has(entry.series.source);
     if (sourceGone || marked.has(entry.book.id)) withdrawn.add(entry.book.id);
   }
+  if (allowed) {
+    for (const id of (await chapterHashes()).keys()) if (!allowed.has(id)) withdrawn.add(id);
+    for (const { book } of Object.values(installed)) if (allowed.get(book.id) !== book.revision) withdrawn.add(book.id);
+  }
   if (withdrawn.size) update({ installed: await uninstallBooks([...withdrawn]), local: await chapterHashes() });
   // Whole-series downloads (sample library): the previous library says which source each came from.
   const goneSeries = (previous?.series ?? []).filter((series) => series.source && !visible.has(series.source) && unitOf(series) === "series");
-  const dropped = new Set([...withdrawn, ...goneSeries.map((series) => series.id)]);
-  const downloads = before.filter((id) => !dropped.has(id));
+  const dropped = new Set(goneSeries.map((series) => series.id));
+  for (const id of withdrawn) if (!allowed?.has(id)) dropped.add(id);
+  const downloads = before.filter((id) => !dropped.has(id) && (!allowed || allowed.has(id)));
   if (goneSeries.length) {
     const local = await chapterHashes();
     const prose: Array<[string, number]> = [];
@@ -537,6 +602,8 @@ async function removeWithdrawn(previous: Manifest | null, manifest: Manifest): P
 
 let running: Promise<void> | null = null;
 let again = false;
+let flushing: Promise<void> | null = null;
+let flushAgain = false;
 
 /** Runs a full sync now (or right after the one in progress). */
 export function syncNow(): Promise<void> {
@@ -552,19 +619,21 @@ export function syncNow(): Promise<void> {
         update({ phase: "offline", message: null });
         return;
       }
-      update({ phase: "syncing", message: null });
+      if (!authBlocked) update({ phase: "syncing", message: null });
       try {
         const work = () => fullSync();
         // One tab at a time keeps uploads and downloads in order.
         if (navigator.locks) await navigator.locks.request("firelight-sync", work);
-        else await work();
+        else {
+          await flushing;
+          await work();
+        }
         const now = new Date().toISOString();
         await kvSet("lastSyncAt", now);
-        update({ phase: "idle", lastSyncAt: now, message: null });
+        update({ phase: "idle", syncedThisVisit: true, lastSyncAt: now, message: null });
       } catch (error) {
-        if (error instanceof Stopped || error instanceof DatabaseClosed || stopped()) return;
-        if (error instanceof SessionExpired) update({ phase: "signed-out", message: null, pending: 0 });
-        else if (error instanceof AccountDisabled) update({ phase: "disabled", message: null, pending: 0 });
+        if (error instanceof Stopped || error instanceof DatabaseClosed || error instanceof SessionExpired || stopped()) return;
+        if (error instanceof AccountDisabled) update({ phase: "disabled", message: null, pending: 0 });
         else if (error instanceof Unreachable) update({ phase: navigator.onLine ? "unreachable" : "offline", message: null, pending: 0 });
         else update({ phase: "error", message: (error as Error).message, pending: 0 });
         return;
@@ -597,13 +666,37 @@ export async function saveReadingPlace(anchor: Anchor): Promise<void> {
 /** Uploads queued places now (used when the app is being hidden). */
 export async function flushPlaces(): Promise<void> {
   clearTimeout(pushTimer);
-  if (!navigator.onLine || stopped()) return;
-  try {
-    const remote = await pushOutbox();
-    if (remote) await adoptRemote(remote);
-  } catch {
-    // Stays queued; the next sync retries.
+  if (!navigator.onLine || stopped() || authBlocked) return;
+  if (running) {
+    again = true;
+    return;
   }
+  if (flushing) {
+    flushAgain = true;
+    return flushing;
+  }
+  const flush = async () => {
+    do {
+      flushAgain = false;
+      if (!navigator.onLine || stopped() || authBlocked) return;
+      const remote = await pushOutbox();
+      if (remote) await adoptRemote(remote);
+    } while (flushAgain);
+  };
+  // A save that arrives during the first upload gets another pass. Wait for
+  // another tab's lock so a save just before hiding can still reach the server.
+  const pending = navigator.locks ? navigator.locks.request("firelight-sync", flush) : flush();
+  flushing = Promise.resolve(pending).catch(() => {
+    // Stays queued; the next sync retries.
+  }).finally(() => {
+    flushing = null;
+    // A save can arrive as the lock is released, after the last outbox read.
+    if (flushAgain) {
+      flushAgain = false;
+      void flushPlaces();
+    }
+  });
+  await flushing;
 }
 
 /** Bookmarks a place on this device; it uploads shortly after. */
@@ -769,6 +862,10 @@ export async function removeAllDownloads(): Promise<void> {
   update({ downloads: [], installed: {} });
   await clearAllChapters();
   update({ local: await chapterHashes() });
+  const account = pageAccount();
+  if (account) {
+    for (const audio of manifestAudiobooks(snapshot.manifest)) await removeAudioDownload(audio, account.id);
+  }
 }
 
 /** Downloads a book and keeps it updated: its whole series for sample library, the one book for a book file. */
@@ -836,7 +933,8 @@ export function locateBook(view: Snapshot, bookId: string): LocatedBook | null {
   for (const series of view.manifest?.series ?? []) {
     const index = series.books.findIndex((book) => book.id === bookId);
     if (index < 0) continue;
-    const installed = unitOf(series) === "book" ? view.installed[bookId] : undefined;
+    const cached = unitOf(series) === "book" ? view.installed[bookId] : undefined;
+    const installed = view.manifest?.managed && cached?.book.revision !== series.books[index].revision ? undefined : cached;
     // Never a new object per call: the reader's effects depend on the book's identity.
     return {
       series,
@@ -846,6 +944,7 @@ export function locateBook(view: Snapshot, bookId: string): LocatedBook | null {
       retained: false,
     };
   }
+  if (view.manifest?.managed) return null;
   const installed = view.installed[bookId];
   if (!installed) return null;
   return { series: retainedSeries(installed), book: installed.book, listed: null, next: null, retained: true };
@@ -853,6 +952,7 @@ export function locateBook(view: Snapshot, bookId: string): LocatedBook | null {
 
 /** Book files on this device that are no longer in the library (hidden after the missing-file grace). */
 export function retainedBooks(view: Snapshot): ManifestSeries[] {
+  if (view.manifest?.managed) return [];
   const listed = new Set((view.manifest?.series ?? []).flatMap((series) => series.books.map((book) => book.id)));
   return Object.values(view.installed)
     .filter((installed) => !listed.has(installed.book.id) && !isRemoved(view, installed.book.id))
@@ -905,7 +1005,12 @@ export async function beginSignOut(): Promise<SignOutStart> {
   };
   if (navigator.locks) await navigator.locks.request("firelight-sync", work);
   else await work();
-  return { unsaved: (await outbox().catch(() => [])).length };
+  await syncMyReads(api);
+  await syncAudiobooks(manifestAudiobooks(snapshot.manifest), api, false);
+  const [readerChanges, readingChanges, audioChanges] = await Promise.all([
+    outbox().catch(() => []), pendingMyReads(), pendingAudiobook(),
+  ]);
+  return { unsaved: readerChanges.length + readingChanges + audioChanges };
 }
 
 /** The reader chose to stay signed in: other tabs reload and carry on. */

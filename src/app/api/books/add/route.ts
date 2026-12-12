@@ -1,4 +1,5 @@
 import { canSee } from "@/lib/accounts/users.ts";
+import { FAMILY_SOURCE, isBookDestination } from "@/lib/books/destination.ts";
 import { signedIn } from "@/lib/server/account.ts";
 import { json, problem, readJson, sameOriginWrite } from "@/lib/server/http.ts";
 import { appendUpload, discardUpload, finishUpload, startUpload, UploadProblem } from "@/lib/server/managed-uploads.ts";
@@ -7,7 +8,9 @@ export const dynamic = "force-dynamic";
 
 function readerForUpload(request: Request) {
   if (!sameOriginWrite(request)) return problem(403, "Open FireLight directly to add a book.", "origin");
-  return signedIn(request, { bind: true });
+  const signed = signedIn(request, { bind: true });
+  if (!(signed instanceof Response) && signed.reader.managed) return problem(403, "This reader can ask for books through Book requests.", "feature_off");
+  return signed;
 }
 
 function uploadError(error: unknown) {
@@ -25,12 +28,12 @@ export async function POST(request: Request) {
     if (typeof body?.id === "string") {
       return json(await finishUpload(signed.reader, body.id, (source) => {
         if (request.signal.aborted) return false;
-        const current = signedIn(request, { bind: true });
-        return !(current instanceof Response) && canSee(current.reader.sources, source);
+        const current = readerForUpload(request);
+        return !(current instanceof Response) && canSee(current.reader.sources, source) && (source !== FAMILY_SOURCE || current.reader.admin === true);
       }));
     }
     if (typeof body?.name !== "string" || typeof body.bytes !== "number" ||
-      (body.destination !== "private" && body.destination !== "shared")) {
+      (!isBookDestination(body.destination) && body.destination !== "family")) {
       return problem(400, "Choose a book file and a library.");
     }
     return json(await startUpload(signed.reader, body.name, body.bytes, body.destination), 201);

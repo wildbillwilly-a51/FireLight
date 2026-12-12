@@ -89,7 +89,8 @@ test.describe("desktop input", () => {
 
   test("the list keeps book actions separate and the same sheet geometry", async ({ page }) => {
     await page.goto("/");
-    await page.getByRole("button", { name: "Switch to light" }).click();
+    await page.getByRole("button", { name: "More", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Switch to light" }).click();
     await page.getByRole("button", { name: "Icon view. Switch to list view" }).click();
     const opener = suggestionButton(page);
     const book = page.getByRole("button", { name: /^The Lantern Keeper,/ });

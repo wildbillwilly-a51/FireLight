@@ -1,33 +1,20 @@
 "use client";
 
 // The position slider in the reader's expanded footer. Drag (or tap) anywhere
-// on the bar to choose a place in the book; while dragging, a bubble above the
-// thumb shows the chapter there. The place is opened when the finger lifts.
+// on the bar to choose a place in the chapter; the bubble shows the selected
+// percentage before the place is opened when the finger lifts.
 // The bar takes the whole gesture (touch-action: none), so a drag never starts
 // a text selection or a page swipe.
 
 import { useRef, useState } from "react";
-import { placeAtProgress } from "@/lib/reader/anchor.ts";
-
-export type SliderChapter = { number: number; words: number; title: string };
-
-function chapterName(chapter: SliderChapter): { label: string; name: string | null } {
-  const match = /^chapter\s+\d+\s*[:.\-–—]\s*(.+)$/i.exec(chapter.title.trim());
-  if (match) return { label: `Chapter ${chapter.number}`, name: match[1] };
-  if (/^chapter\s+\d+$/i.test(chapter.title.trim()) || !chapter.title.trim()) return { label: `Chapter ${chapter.number}`, name: null };
-  return { label: `Chapter ${chapter.number}`, name: chapter.title.trim() };
-}
 
 export function PositionSlider({
   value,
-  chapters,
   onSeek,
 }: {
-  /** Where the reader is, as a share of the book (0..1). */
+  /** Where the reader is, as a share of the chapter (0..1). */
   value: number;
-  chapters: SliderChapter[];
-  /** Opens the book at a share of it. */
-  onSeek: (progress: number) => void;
+  onSeek: (fraction: number) => void;
 }) {
   const bar = useRef<HTMLDivElement>(null);
   const pointer = useRef<number | null>(null);
@@ -35,9 +22,6 @@ export function PositionSlider({
 
   const shown = drag ?? value;
   const percent = Math.round(shown * 100);
-  const target = placeAtProgress(chapters, shown);
-  const chapter = target ? chapters.find((item) => item.number === target.chapter) : undefined;
-  const name = chapter ? chapterName(chapter) : null;
 
   const at = (clientX: number) => {
     const rect = bar.current?.getBoundingClientRect();
@@ -46,7 +30,7 @@ export function PositionSlider({
   };
 
   const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (pointer.current !== null || (event.pointerType === "mouse" && event.button !== 0)) return;
     event.preventDefault();
     event.currentTarget.setPointerCapture(event.pointerId);
     event.currentTarget.focus({ preventScroll: true });
@@ -85,11 +69,11 @@ export function PositionSlider({
       className={drag === null ? "fl-slider" : "fl-slider fl-slider-dragging"}
       role="slider"
       tabIndex={0}
-      aria-label="Position in book"
+      aria-label="Position in chapter"
       aria-valuemin={0}
       aria-valuemax={100}
       aria-valuenow={percent}
-      aria-valuetext={`${name ? name.label : ""}${name?.name ? `, ${name.name}` : ""} · ${percent}% of book`}
+      aria-valuetext={`${percent}% of chapter`}
       onKeyDown={onKeyDown}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
@@ -101,11 +85,9 @@ export function PositionSlider({
         <div className="fl-slider-fill" style={{ width: `${shown * 100}%` }} />
       </div>
       <span className="fl-slider-thumb" style={{ left: `${shown * 100}%` }} aria-hidden />
-      {drag !== null && name ? (
+      {drag !== null ? (
         <div className="fl-slider-pop" style={{ left: `clamp(70px, ${shown * 100}%, calc(100% - 70px))` }} aria-hidden>
-          <strong>{name.label}</strong>
-          {name.name ? <span className="fl-slider-pop-name">{name.name}</span> : null}
-          <span>{percent}% of book</span>
+          <strong>{percent}% of chapter</strong>
         </div>
       ) : null}
     </div>

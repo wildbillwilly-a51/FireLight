@@ -9,8 +9,9 @@ const DATABASE = "firelight.sqlite3";
 const ORIGINALS = "managed-books";
 const MANIFEST = "firelight-backup.json";
 const DIGEST = /^[a-f0-9]{64}$/;
-const SOURCE = /^uploads_(?:shared|u_[a-f0-9]{20})$/;
 const UPLOAD_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const UPLOAD_SOURCE = /^uploads_(?:shared|family|u_[a-f0-9]{20})$/;
+const DELIVERY_SOURCE = /^uploads_request_([a-f0-9-]+)_e_[a-f0-9]{20}$/;
 const LINKED_SOURCE = /^[a-z0-9_-]{1,64}$/;
 const LINKED_FORMAT = /^(epub|txt|mobi|azw3|rtf|pdf)$/;
 
@@ -109,6 +110,17 @@ function readCatalog(file, prepareBackup = false) {
         JOIN editions e ON e.id = o.edition_id ORDER BY e.source_id, e.sha256
       `).all().map(row => ({ ...row, relative: linkedOriginalPath(row) })));
     }
+    if (hasTable(db, "managed_audiobooks")) {
+      files.push(...db.prepare("SELECT DISTINCT sha256, size FROM managed_audiobooks ORDER BY sha256").all().map(row => {
+        if (!DIGEST.test(row.sha256) || !Number.isSafeInteger(row.size) || row.size < 1) {
+          throw new Error("The database contains an invalid audiobook original.");
+        }
+        return { ...row, relative: path.join(ORIGINALS, "audiobooks", row.sha256 + ".m4b") };
+      }));
+      // Queue receipts can still complete after a restore on the same downloader.
+      // An in-flight file copy is disposable and should be retried straight away.
+      if (prepareBackup) db.exec("UPDATE audiobook_downloads SET state = 'unknown', retry_after = NULL WHERE state = 'importing'");
+    }
     return { migrations, files };
   } finally {
     db.close();
@@ -117,7 +129,9 @@ function readCatalog(file, prepareBackup = false) {
 
 function uploadOriginalPath(row) {
   const parts = row.path.split("/");
-  if (!SOURCE.test(row.source_id) || parts.length !== 3 || parts[0] !== "files" ||
+  const delivery = DELIVERY_SOURCE.exec(row.source_id);
+  const source = UPLOAD_SOURCE.test(row.source_id) || (delivery && UPLOAD_ID.test(delivery[1]));
+  if (!source || parts.length !== 3 || parts[0] !== "files" ||
       !UPLOAD_ID.test(parts[1]) || !parts[2] || parts[2] === "." || parts[2] === ".." ||
       /[\\<>:"|?*\p{Cc}]/u.test(parts[2])) {
     throw new Error("The database contains an invalid managed book path.");

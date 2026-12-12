@@ -33,7 +33,7 @@ export type { PageInfo };
 /** What the reader can ask a view: is this place on the screen now? (Bookmarks.) */
 export type ViewHandle = { isShowing: (place: Anchor) => boolean };
 
-const TURN = "transform 280ms cubic-bezier(0.2, 0.7, 0.3, 1)";
+const TURN = "transform var(--read-turn-duration, 280ms) cubic-bezier(0.2, 0.7, 0.3, 1)";
 
 type Drag = { id: number; x: number; y: number; t: number; dx: number; active: boolean };
 
@@ -55,8 +55,9 @@ export function PageView({
   end,
   atEnd,
   onPlace,
+  onReadForward,
   onPage,
-  onToggleControls,
+  onOpenControls,
   columns = 1,
 }: {
   ref?: React.Ref<ViewHandle>;
@@ -69,8 +70,9 @@ export function PageView({
   /** True while the "end of book" page is showing. */
   atEnd: boolean;
   onPlace: (anchor: Anchor, byUser: boolean) => void;
+  onReadForward: () => void;
   onPage: (info: PageInfo) => void;
-  onToggleControls: () => void;
+  onOpenControls: (byKeyboard?: boolean) => void;
   /** Pages side by side: 2 on a wide landscape screen when the reader chooses it. */
   columns?: 1 | 2;
 }) {
@@ -235,6 +237,8 @@ export function PageView({
       // Break at the start of the anchor's word (a page that began with the
       // end of a hyphenated word starts with the whole word instead).
       const text = element.textContent ?? "";
+      // The chapter endpoint belongs to its existing last page.
+      if (spot.offset >= text.length) return false;
       const at = wordStart(text, visibleOffset(text, spot.offset));
       if (at === 0 && spot.paragraph === (chapter.blocks[0]?.index ?? 0)) return false; // the chapter's first word
       if (at === 0) {
@@ -348,7 +352,7 @@ export function PageView({
         anchor.current = place;
         onPlace(place, false);
       }
-      frameElement.focus({ preventScroll: true });
+      if (document.activeElement === document.body) frameElement.focus({ preventScroll: true });
     }
   }, [anchorOf, breakBefore, clearBreak, columns, onPlace, pageOf, parsed, report, show, visible, xOf]);
 
@@ -370,6 +374,7 @@ export function PageView({
     [pageOf],
   );
 
+  const forwardTurns = useRef(0);
   const turn = useCallback(
     (direction: 1 | -1) => {
       const next = step(at.current, direction, sequence, (chapter) => pages.current.get(chapter));
@@ -386,12 +391,16 @@ export function PageView({
       if (place) {
         anchor.current = place;
         onPlace(place, true);
+        if (direction === 1) {
+          forwardTurns.current += 1;
+          if (forwardTurns.current >= 2) onReadForward();
+        } else forwardTurns.current = 0;
       }
       // Once the turn has finished, lay out the chapters around the new one.
       clearTimeout(recenter.current);
       recenter.current = setTimeout(() => setCenter(at.current.chapter), 320);
     },
-    [anchorOf, center, onPlace, report, sequence, show],
+    [anchorOf, center, onPlace, onReadForward, report, sequence, show],
   );
 
   useEffect(() => () => clearTimeout(recenter.current), []);
@@ -485,8 +494,14 @@ export function PageView({
   const tapForward = () => {
     if (!suppressClick.current) turn(1);
   };
-  const tapMiddle = () => {
-    if (!suppressClick.current) onToggleControls();
+  const tapMiddle = (event: React.MouseEvent<HTMLButtonElement>) => {
+    if (!suppressClick.current) onOpenControls(event.detail === 0);
+  };
+  const tapEndPage = (event: React.MouseEvent<HTMLDivElement>) => {
+    if (!atEnd || suppressClick.current || (event.target as HTMLElement).closest("button, a")) return;
+    const { left, width } = event.currentTarget.getBoundingClientRect();
+    const x = (event.clientX - left) / width;
+    if (x >= 0.3 && x < 0.6) onOpenControls();
   };
   // A mouse click or tap must not park keyboard focus on a tap zone: the
   // browser would then draw the zone's focus ring at the next key press.
@@ -506,6 +521,7 @@ export function PageView({
       onPointerMove={onPointerMove}
       onPointerUp={(event) => finishDrag(event, false)}
       onPointerCancel={(event) => finishDrag(event, true)}
+      onClick={tapEndPage}
     >
       <div className="fl-page-frame" ref={frame} tabIndex={-1}>
         <div className={fontsReady ? "fl-prose fl-page-track" : "fl-prose fl-page-track fl-page-pending"} ref={track} lang="en">
@@ -522,7 +538,7 @@ export function PageView({
       </div>
       <div className={atEnd ? "fl-page-zones fl-page-zones-end" : "fl-page-zones"}>
         <button type="button" className="fl-zone-prev" aria-label="Previous page" onMouseDown={keepFocusOffZone} onClick={tapBack} />
-        <button type="button" className="fl-zone-middle" aria-label="Show or hide reading controls" onMouseDown={keepFocusOffZone} onClick={tapMiddle} />
+        <button type="button" className="fl-zone-middle" aria-label="Show reading controls" data-reader-controls-trigger onMouseDown={keepFocusOffZone} onClick={tapMiddle} />
         <button type="button" className="fl-zone-next" aria-label="Next page" onMouseDown={keepFocusOffZone} onClick={tapForward} />
       </div>
     </div>

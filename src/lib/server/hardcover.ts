@@ -1,11 +1,12 @@
 import "server-only";
 
+import type { BrowseFormat } from "@/lib/browse-format.ts";
 import { createHash } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import type { BookDiscovery, BookSuggestion, BookSuggestions, DiscoveryBook } from "../book-suggestions.ts";
 import { normalizeAuthor, normalizeTitle, titlesAgree } from "../books/identity.ts";
 import { decodeEntities } from "../books/xml.ts";
-import { DISCOVER_GENRES, DISCOVER_PAGE_LIMIT, DISCOVER_PAGE_SIZE, NPR_LIST_ID, collectionKind, type CatalogBook,
+import { DISCOVER_GENRES, DISCOVER_PREVIEW_LIMIT, DISCOVER_PAGE_LIMIT, DISCOVER_PAGE_SIZE, NPR_LIST_ID, collectionKind, type CatalogBook,
   type CatalogCard, type CatalogResults, type CatalogSubject, type CatalogSubjectKind, type CollectionDetails,
   type CollectionKind, type DiscoverFeed, type DiscoverGenre, type DiscoverKind, type PublicCollection } from "../discover.ts";
 import { EXPLORE_PAGE_LIMIT, EXPLORE_PACES, exploreParams, isSpecificExploreMood, type ExploreFilters } from "../explore.ts";
@@ -43,6 +44,7 @@ type Work = {
   release_date?: string | null;
   contributions?: Contribution[];
   default_ebook_edition?: Edition | null;
+  default_audio_edition?: { id: number; audio_seconds?: number | null } | null;
   matching_editions?: Edition[];
   book_series?: Membership[];
   cached_similar_book_ids?: unknown;
@@ -131,6 +133,7 @@ const workFields = `
   id title subtitle alternative_titles canonical_id compilation is_partial_book book_status_id release_date
   contributions(limit: 12) { contribution author { name } contributor_role { name } }
   default_ebook_edition { isbn_13 release_date language { code2 } }
+  default_audio_edition { id audio_seconds }
   matching_editions: editions(
     where: {reading_format_id: {_eq: 4}, language: {code2: {_eq: $language}}}
     order_by: {release_date: asc_nulls_last}, limit: 6
@@ -280,11 +283,20 @@ function nextPosition(work: Work): NextPosition | null {
   return name ? { id: series.id, name, position: position + 1 } : null;
 }
 
+async function suggestionSeedById(request: Query, id: number): Promise<Work | null> {
+  const fields = `${workFields} cached_similar_book_ids
+    book_series(limit: 12) { position featured compilation series { id name } }`;
+  const { books_by_pk: row } = await request<{ books_by_pk: Work | null }>(`query CatalogBook($id: Int!, $language: String!) {
+    books_by_pk(id: $id) { ${fields} canonical { ${fields} } }
+  }`, { id, language: DISCOVERY_LANGUAGE });
+  return row ? canonical(row) : null;
+}
+
 export async function hardcoverSuggestions(
-  settings: HardcoverSettings, seed: LocalBook, owned: Set<string>, signal: AbortSignal,
+  settings: HardcoverSettings, seed: LocalBook, owned: Set<string>, signal: AbortSignal, hardcoverId?: number,
 ): Promise<BookSuggestions> {
   const request = catalogQuery(settings, signal);
-  const work = await matchBook(request, seed);
+  const work = hardcoverId ? await suggestionSeedById(request, hardcoverId) : await matchBook(request, seed);
   const book = work && publicBook(work);
   if (!work || !book) return NO_SUGGESTIONS;
 
@@ -397,6 +409,15 @@ async function recentWorks(request: Query, windows: ReleaseWindow[]): Promise<Wo
 }
 
 type DiscoveryCatalog = { trending: Work[] | null; recent: Work[] | null };
+
+async function resolvePreviews(trending: Promise<Work[]>, recent: Promise<Work[]>): Promise<DiscoveryCatalog> {
+  const [popular, newBooks] = await Promise.allSettled([trending, recent]);
+  return {
+    trending: popular.status === "fulfilled" ? popular.value : null,
+    recent: newBooks.status === "fulfilled" ? newBooks.value : null,
+  };
+}
+
 let catalogCache: { key: string; expiresAt: number; pending: Promise<DiscoveryCatalog> } | undefined;
 
 function discoveryCatalog(settings: HardcoverSettings, now: number, today: string): Promise<DiscoveryCatalog> {
@@ -407,10 +428,7 @@ function discoveryCatalog(settings: HardcoverSettings, now: number, today: strin
   // The timeout belongs to the shared catalog request. Closing one panel must
   // not cancel the lookup for other readers who opened Find books.
   const request = catalogQuery(settings, AbortSignal.timeout(12_000));
-  const pending = Promise.allSettled([trendingWorks(request), recentWorks(request, [{ today, since }])]).then(([trending, recent]) => ({
-    trending: trending.status === "fulfilled" ? trending.value : null,
-    recent: recent.status === "fulfilled" ? recent.value : null,
-  }));
+  const pending = resolvePreviews(trendingWorks(request), recentWorks(request, [{ today, since }]));
   const entry = { key, expiresAt: now + DISCOVERY_CACHE_MS, pending };
   catalogCache = entry;
   void pending.then((catalog) => {
@@ -436,13 +454,25 @@ function ebookDate(work: Work): string | null {
     (work.default_ebook_edition?.language?.code2 === DISCOVERY_LANGUAGE ? bookDate(work.default_ebook_edition.release_date) : null);
 }
 
+function audioEdition(work: Work): CatalogCard["audioEdition"] {
+  const edition = work.default_audio_edition;
+  if (!edition || !Number.isSafeInteger(edition.id) || edition.id <= 0) return undefined;
+  const duration = edition.audio_seconds;
+  return { duration: typeof duration === "number" && Number.isFinite(duration) && duration > 0 ? duration : null };
+}
+
 function catalogCard(work: Work, book: BookSuggestion, owned: boolean): CatalogCard {
-  return { ...book, coverUrl: hardcoverCoverUrl(work.cover_url), ebookDate: ebookDate(work), owned,
+  return { ...book, coverUrl: hardcoverCoverUrl(work.cover_url), ebookDate: ebookDate(work), owned, ebookEdition: hasEbook(work, DISCOVERY_LANGUAGE), audioEdition: audioEdition(work),
     catalogPages: work.pages || undefined, publishedYear: work.release_year || undefined,
     rating: Number(work.rating) || undefined, ratingsCount: work.ratings_count || undefined };
 }
 
-function cardsFor(works: Work[], owned: Set<string>, mode: "catalog" | "feed" | "genre" | "collection" = "catalog"): CatalogCard[] {
+function hasCatalogFormat(work: Work, format: BrowseFormat): boolean {
+  if (format === "audio") return Boolean(audioEdition(work));
+  return hasEbook(work, DISCOVERY_LANGUAGE) || (format === "all" && Boolean(audioEdition(work)));
+}
+
+function cardsFor(works: Work[], owned: Set<string>, mode: "catalog" | "feed" | "genre" | "collection" = "catalog", format: BrowseFormat = "ebook"): CatalogCard[] {
   const browsing = mode === "feed" || mode === "genre";
   const allowCompilation = mode === "collection";
   const today = dayAt(Date.now());
@@ -453,7 +483,7 @@ function cardsFor(works: Work[], owned: Set<string>, mode: "catalog" | "feed" | 
     const book = publicBook(work, allowCompilation);
     if (!book) continue;
     const ownedByReader = isOwned(work, owned);
-    if (browsing && (!hasEbook(work, DISCOVERY_LANGUAGE) || upcoming(work, today))) continue;
+    if (browsing && (!hasCatalogFormat(work, format) || upcoming(work, today))) continue;
     if (mode === "feed" && ownedByReader) continue;
     const keys = titleAuthorKeys(work);
     const seriesIds = (work.book_series ?? []).flatMap((row) => row.featured && row.series ? [row.series.id] : []);
@@ -473,7 +503,7 @@ async function loadBrowseFeed(request: Query, feed: DiscoverFeed, now: number): 
   return works.sort((a, b) => (ebookDate(b) ?? "").localeCompare(ebookDate(a) ?? ""));
 }
 
-export async function hardcoverBrowse(settings: HardcoverSettings, feed: DiscoverFeed, owned: Set<string>): Promise<CatalogResults> {
+function browseFeedWorks(settings: HardcoverSettings, feed: DiscoverFeed): Promise<Work[]> {
   const now = Date.now();
   const key = connectionKey(settings);
   let cached = browseCache.get(feed);
@@ -486,7 +516,12 @@ export async function hardcoverBrowse(settings: HardcoverSettings, feed: Discove
       if (browseCache.get(feed) === entry) browseCache.delete(feed);
     });
   }
-  return { books: cardsFor(await cached.pending, owned, "feed"), subjects: [], more: false };
+  return cached.pending;
+}
+
+export async function hardcoverBrowse(settings: HardcoverSettings, feed: DiscoverFeed, owned: Set<string>, format?: BrowseFormat): Promise<CatalogResults> {
+  const works = await browseFeedWorks(settings, feed);
+  return { books: cardsFor(works, format === "audio" ? new Set() : owned, "feed", format), subjects: [], more: false };
 }
 
 type BrowseList = { works: Work[]; stale?: true };
@@ -518,7 +553,7 @@ function discoverList(settings: HardcoverSettings, kind: DiscoverGenre,
   return pending;
 }
 
-export async function hardcoverGenre(settings: HardcoverSettings, genre: DiscoverGenre, owned: Set<string>, hideOwned: boolean): Promise<CatalogResults> {
+export async function hardcoverGenre(settings: HardcoverSettings, genre: DiscoverGenre, owned: Set<string>, hideOwned: boolean, format?: BrowseFormat): Promise<CatalogResults> {
   const list = await discoverList(settings, genre, async (request) => {
     const { books } = await request<{ books: Work[] }>(`query DiscoverGenre($genre: jsonb!, $language: String!) {
       books(where: {canonical_id: {_is_null: true}, book_status_id: {_eq: 1}, cached_tags: {_contains: $genre}},
@@ -529,7 +564,7 @@ export async function hardcoverGenre(settings: HardcoverSettings, genre: Discove
     }`, { genre: { Genre: [{ tagSlug: genre }] }, language: DISCOVERY_LANGUAGE });
     return books.filter((book) => matchesGenre(book.genre_tags, genre));
   });
-  return { title: DISCOVER_GENRES[genre], books: cardsFor(list?.works ?? [], owned, hideOwned ? "feed" : "genre"),
+  return { title: DISCOVER_GENRES[genre], books: cardsFor(list?.works ?? [], owned, hideOwned ? "feed" : "genre", format),
     subjects: [], more: false, stale: list?.stale };
 }
 
@@ -638,11 +673,25 @@ export async function hardcoverCollection(settings: HardcoverSettings, kind: Col
     more: row.entries.length > DISCOVER_PAGE_SIZE && page < DISCOVER_PAGE_LIMIT };
 }
 
+export async function hardcoverAudiobooks(settings: HardcoverSettings, signal: AbortSignal): Promise<CatalogResults> {
+  const request = catalogQuery(settings, signal);
+  const works = await trendingWorks(request, "month", BROWSE_CANDIDATES);
+  return { books: audioCards(works).slice(0, DISCOVER_PREVIEW_LIMIT), subjects: [], more: false };
+}
+
+function audioCards(works: Work[]): CatalogCard[] {
+  const confirmed = works.flatMap((row) => {
+    const work = canonical(row);
+    return work && audioEdition(work) ? [work] : [];
+  });
+  return cardsFor(confirmed, new Set());
+}
+
 export async function hardcoverCatalogSearch(
   settings: HardcoverSettings, kind: DiscoverKind, query: string, page: number, owned: Set<string>, signal: AbortSignal,
 ): Promise<CatalogResults> {
   const request = catalogQuery(settings, signal);
-  const type = { book: "Book", author: "Author", series: "Series", list: "List", prompt: "Prompt" }[kind];
+  const type = { book: "Book", audiobook: "Book", author: "Author", series: "Series", list: "List", prompt: "Prompt" }[kind];
   const { search } = await request<{ search: { ids?: unknown; error?: string | null } | null }>(`query CatalogSearch($text: String!, $type: String!, $page: Int!) {
     search(query: $text, query_type: $type, page: $page, per_page: ${DISCOVER_PAGE_SIZE}) { ids error }
   }`, { text: query, type, page });
@@ -650,6 +699,7 @@ export async function hardcoverCatalogSearch(
   const ids = rankedIds(search.ids, DISCOVER_PAGE_SIZE);
   const more = Array.isArray(search.ids) && search.ids.length >= DISCOVER_PAGE_SIZE && page < DISCOVER_PAGE_LIMIT;
   if (!ids.length) return { books: [], subjects: [], more };
+  if (kind === "audiobook") return { books: audioCards(await worksByRank(request, ids)), subjects: [], more };
   if (kind === "book") return { books: cardsFor(await worksByRank(request, ids), owned), subjects: [], more };
   const collection = collectionKind(kind);
   if (collection) return { books: [], subjects: [], collections: await collectionsByRank(request, collection, ids), more };
@@ -845,7 +895,8 @@ export async function hardcoverBook(
   });
   return {
     ...book, coverUrl: hardcoverCoverUrl(work.cover_url), authors: [...new Set(authorNames(work))],
-    ebookDate: ebookDate(work), originalDate: bookDate(work.release_date),
+    ebookDate: ebookDate(work), ebookEdition: hasEbook(work, DISCOVERY_LANGUAGE), audioEdition: audioEdition(work), originalDate: bookDate(work.release_date),
+    publishedYear: work.release_year || undefined, ratingsCount: work.ratings_count || undefined,
     owned: isOwned(work, owned), series, tags: bookExploreTags(work.genre_tags, work.mood_tags, work.topic_tags),
     description: catalogDescription(work.description),
   };
@@ -855,10 +906,12 @@ function catalogDescription(value: string | null | undefined): string {
   return cleanText(decodeEntities((value ?? "").slice(0, 12_000).replace(/<[^>]*>/g, " ")), 4000);
 }
 
-export async function hardcoverDiscovery(settings: HardcoverSettings, owned: Set<string>, limit = DISCOVERY_PICKS): Promise<BookDiscovery> {
+export async function hardcoverDiscovery(settings: HardcoverSettings, owned: Set<string>, limit = DISCOVERY_PICKS, format: BrowseFormat = "ebook"): Promise<BookDiscovery> {
   const now = Date.now();
   const today = new Date(now).toISOString().slice(0, 10);
-  const catalog = await discoveryCatalog(settings, now, today);
+  const catalog = format === "audio"
+    ? await resolvePreviews(browseFeedWorks(settings, "month"), browseFeedWorks(settings, "30"))
+    : await discoveryCatalog(settings, now, today);
   const seenIds = new Set<number>();
   const seenTitles = new Set<string>();
   const pick = (works: Work[] | null): DiscoveryBook[] | null => {
@@ -867,14 +920,14 @@ export async function hardcoverDiscovery(settings: HardcoverSettings, owned: Set
     const series = new Set<number>();
     for (const work of uniqueWorks(works)) {
       const book = publicBook(work);
-      if (!book || seenIds.has(book.id) || !hasEbook(work, DISCOVERY_LANGUAGE) || upcoming(work, today) || isOwned(work, owned)) continue;
+      if (!book || seenIds.has(book.id) || !hasCatalogFormat(work, format) || upcoming(work, today) || (format !== "audio" && isOwned(work, owned))) continue;
       const keys = titleAuthorKeys(work);
       const seriesIds = (work.book_series ?? []).flatMap((row) => row.featured && row.series ? [row.series.id] : []);
       if (keys.some((key) => seenTitles.has(key)) || seriesIds.some((id) => series.has(id))) continue;
       seenIds.add(book.id);
       keys.forEach((key) => seenTitles.add(key));
       seriesIds.forEach((id) => series.add(id));
-      picks.push({ ...book, coverUrl: hardcoverCoverUrl(work.cover_url) });
+      picks.push(catalogCard(work, book, false));
       if (picks.length === limit) break;
     }
     return picks;

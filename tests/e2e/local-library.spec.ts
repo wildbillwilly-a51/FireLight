@@ -1,4 +1,5 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { showReadingControls } from "./reader-controls.ts";
 import { makeEpub } from "../fixtures/epub-builder.ts";
 
 const BASE = "http://127.0.0.1:3500";
@@ -187,7 +188,14 @@ test("local accounts and private or shared books work in an isolated installatio
     await readerPage.reload();
     await expect(readerPage.getByText(PROSE, { exact: true })).toBeVisible();
     await reader.setOffline(false);
-    await readerPage.goto("/");
+    await readerPage.goto(`/?book=${readerCopy!.id}&sign-in=1`);
+    await readerPage.getByLabel("Username", { exact: true }).fill("local-reader");
+    await readerPage.getByLabel("Password", { exact: true }).fill(READER_PASS);
+    await readerPage.getByRole("button", { name: "Sign in", exact: true }).click();
+    await expect(readerPage).toHaveURL(`/?book=${readerCopy!.id}`);
+    await expect(readerPage.getByText(PROSE, { exact: true })).toBeVisible();
+    await showReadingControls(readerPage);
+    await readerPage.getByRole("button", { name: "Library", exact: true }).click();
     const document = await openAdd(readerPage);
     const contents = "The meeting notes are available without a catalog connection.";
     await document.getByLabel("Book files").setInputFiles({

@@ -3,12 +3,13 @@
 // tablet and desktop screens; a chapter's last page is never shared with the
 // next chapter; swipes, taps and keys turn pages; the place survives a reload.
 // Also: rotating keeps the reader's line at the top of the page, and the one
-// footer (both modes) opens a position slider that jumps through the book.
+// footer opens on demand with a slider for the current chapter.
 //
 // These tests use The Glass Orchard so they never touch the places the
 // phase 1 tests (reader.spec.ts) rely on.
 
 import { expect, test, type Page } from "@playwright/test";
+import { showReadingControls as showControls } from "./reader-controls.ts";
 
 const SHOTS = "test-results/screens";
 const BOOK = "The Glass Orchard";
@@ -30,6 +31,7 @@ async function openInPages(page: Page) {
   await page.goto("/");
   await page.getByRole("button", { name: new RegExp(`^${BOOK},`) }).first().click();
   await expect(page.locator("section.fl-chapter").first()).toBeVisible({ timeout: 30_000 });
+  await showControls(page);
   await page.getByRole("button", { name: "Switch to pages" }).click();
   await expect(page.locator(".fl-reader")).toHaveAttribute("data-mode", "pages");
   // Earlier tests may have saved a place in this book: it opens there.
@@ -117,13 +119,6 @@ async function placeShown(page: Page): Promise<string> {
   });
 }
 
-async function showControls(page: Page) {
-  if (await page.locator(".fl-position-panel").isVisible()) return;
-  await page.getByRole("button", { name: "Show or hide reading controls" }).click();
-  await expect(page.locator(".fl-position-panel")).toBeVisible();
-  await expect(page.locator(".fl-reader-top")).toBeVisible();
-}
-
 const SCREENS = [
   { name: "phone", use: {} },
   { name: "tablet", use: { viewport: { width: 820, height: 1180 } } },
@@ -147,12 +142,14 @@ for (const screen of SCREENS) {
       await page.screenshot({ path: `${SHOTS}/pages-${screen.name}.png` });
 
       // Pages → scroll → pages at the starting size.
+      await showControls(page);
       await page.getByRole("button", { name: "Switch to scroll" }).click();
       await expect(page.locator(".fl-reader")).toHaveAttribute("data-mode", "scroll");
       await expect.poll(() => placeShown(page)).toBe("ok");
       expect(await place(page)).toBe(where);
       // No notice to dismiss after switching (owner's request): the line is just there.
       await expect(page.locator(".fl-reader [role='status']")).toHaveCount(0);
+      await showControls(page);
       await page.getByRole("button", { name: "Switch to pages" }).click();
       await expect.poll(() => placeShown(page)).toBe("ok");
       expect(await place(page)).toBe(where);
@@ -166,8 +163,10 @@ for (const screen of SCREENS) {
         await expect(page.getByRole("dialog", { name: "Display settings" })).toBeHidden();
         await expect.poll(() => placeShown(page)).toBe("ok");
         expect(await place(page)).toBe(where);
+        await showControls(page);
         await page.getByRole("button", { name: "Switch to scroll" }).click();
         await expect.poll(() => placeShown(page)).toBe("ok");
+        await showControls(page);
         await page.getByRole("button", { name: "Switch to pages" }).click();
         await expect.poll(() => placeShown(page)).toBe("ok");
         expect(await place(page)).toBe(where);
@@ -256,76 +255,147 @@ test("a chapter's last page is never shared with the next chapter", async ({ pag
   await expect.poll(() => placeShown(page)).toBe("ok");
 });
 
-test("one footer in both modes opens a position slider that jumps through the book", async ({ page }) => {
+test("center taps reveal the footer and the slider stays in the current chapter", async ({ page }) => {
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
   await openInPages(page);
   await goToStart(page);
+  const reader = page.locator(".fl-reader");
   const footer = page.locator(".fl-reader-bottom");
+  const panel = page.locator(".fl-position-panel");
+  const close = page.getByRole("button", { name: "Close reading controls" });
+  const label = footer.locator(".fl-reader-bottom-place");
+  const slider = page.getByRole("slider", { name: "Position in chapter" });
+  const frame = page.locator(".fl-page-frame");
+  const tap = (x: number, y: number) => {
+    const { width, height } = page.viewportSize()!;
+    return page.touchscreen.tap(width * x, height * y);
+  };
 
-  // The same footer as scroll mode, with the switch the other way.
-  await expect(footer.getByRole("button", { name: "Library" })).toBeVisible();
+  await expect(footer).toHaveCount(0);
+  await expect(page.locator(".fl-reader-top")).toHaveCount(0);
+  const initialFrame = await frame.boundingBox();
+  const initialPage = await reader.getAttribute("data-page");
+  const initialPlace = await place(page);
+  await page.screenshot({ path: SHOTS + "/pages-reading-focused.png" });
+  await tap(0.45, 0.5);
+  await expect(footer.getByRole("button", { name: "Library", exact: true })).toBeVisible();
   await expect(footer.getByRole("button", { name: "Switch to scroll" })).toBeVisible();
-  // Page view shows the page too; the label fits beside the buttons on a phone.
-  const label = footer.getByRole("button", { name: "Reading position" });
   await expect(label).toHaveText(/^Ch 1 · 1\/\d+ · \d+%$/);
   expect(await label.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+  await expect(panel).toContainText(/Chapter 1 · 1 of \d+/);
+  await expect(slider).toHaveAttribute("aria-valuenow", "0");
+  await expect(footer).toHaveCSS("font-size", "12px");
+  await expect(slider).toHaveCSS("height", "36px");
+  await page.screenshot({ path: SHOTS + "/pages-controls.png" });
+  expect(await frame.boundingBox()).toEqual(initialFrame);
 
-  // A tap on the footer opens the panel; another closes it.
-  await footer.getByRole("button", { name: "Reading position" }).click();
-  await expect(page.locator(".fl-position-panel")).toBeVisible();
-  await expect(page.locator(".fl-position-panel")).toContainText(/Chapter 1 · 1 of \d+/);
-  await page.screenshot({ path: `${SHOTS}/pages-controls.png` });
-  await footer.getByRole("button", { name: "Reading position" }).click();
-  await expect(page.locator(".fl-position-panel")).toHaveCount(0);
+  // A higher surface uses its own close and outside dismissal and returns
+  // focus to its opener without dismissing the reader controls underneath.
+  const display = page.getByRole("button", { name: "Display settings" });
+  const displayMenu = page.getByRole("dialog", { name: "Display settings" });
+  await display.click();
+  await displayMenu.getByRole("button", { name: "Close", exact: true }).click();
+  await expect(displayMenu).toBeHidden();
+  await expect(display).toBeFocused();
+  await expect(footer).toBeVisible();
+  await display.click();
+  await tap(0.04, 0.5);
+  await expect(displayMenu).toBeHidden();
+  await expect(display).toBeFocused();
+  await expect(footer).toBeVisible();
 
-  // The middle of the page opens it too. Drag the slider: a bubble names the
-  // chapter under the thumb, and letting go opens the book there.
-  await page.getByRole("button", { name: "Show or hide reading controls" }).click();
-  const slider = page.getByRole("slider", { name: "Position in book" });
-  await expect(slider).toBeVisible();
+  // A right-edge tap would normally turn the page.
+  await tap(0.85, 0.5);
+  await expect(footer).toHaveCount(0);
+  await expect(reader).toHaveAttribute("data-page", initialPage!);
+  expect(await place(page)).toBe(initialPlace);
+  expect(await frame.boundingBox()).toEqual(initialFrame);
+  await tap(0.45, 0.5);
+  await close.click();
+  await expect(footer).toHaveCount(0);
+  expect(await place(page)).toBe(initialPlace);
+
+  // Drag within chapter 1. The target is previewed before release.
+  await tap(0.45, 0.5);
   const box = (await slider.boundingBox())!;
   const y = box.y + box.height / 2;
   await page.mouse.move(box.x + 2, y);
   await page.mouse.down();
-  await page.mouse.move(box.x + box.width * 0.4, y, { steps: 6 });
-  await expect(page.locator(".fl-slider-pop")).toContainText(/Chapter \d+/);
   await page.mouse.move(box.x + box.width * 0.75, y, { steps: 6 });
-  const bubble = (await page.locator(".fl-slider-pop strong").textContent())!;
-  await page.screenshot({ path: `${SHOTS}/pages-slider.png` });
+  const bubble = page.locator(".fl-slider-pop");
+  await expect(bubble).toHaveText("75% of chapter");
+  const bubbleBox = (await bubble.boundingBox())!;
+  const positionRow = (await panel.locator(".fl-position-row").first().boundingBox())!;
+  expect(bubbleBox.y + bubbleBox.height).toBeLessThanOrEqual(positionRow.y);
+  expect(await place(page)).toBe(initialPlace);
+  await page.screenshot({ path: SHOTS + "/pages-slider.png" });
   await page.mouse.up();
-  const chapter = Number(/Chapter (\d+)/.exec(bubble)![1]);
-  expect(chapter).toBeGreaterThan(1);
-  await expect(page.locator(".fl-reader")).toHaveAttribute("data-place", new RegExp(`^${chapter}:`));
-  await expect(page.locator(".fl-reader")).toHaveAttribute("data-page", new RegExp(`^${chapter}:`));
-  await expect.poll(() => placeShown(page)).toBe("ok");
-  // Dragging never selects text.
+  await expect(reader).toHaveAttribute("data-place", /^1:/);
+  await expect(slider).toHaveAttribute("aria-valuenow", "75");
+  await expect(slider).toBeFocused();
   expect(await page.evaluate(() => window.getSelection()?.toString() ?? "")).toBe("");
 
-  // Keys move it too, and the place is saved: it survives a reload.
-  await slider.focus();
-  await page.keyboard.press("Home");
-  await expect(page.locator(".fl-reader")).toHaveAttribute("data-place", /^1:/);
-  await slider.focus();
+  // Repeated keys use the slider, including the end on the last reading page.
+  await page.keyboard.press("ArrowRight");
+  await expect(slider).toHaveAttribute("aria-valuenow", "76");
+  await page.keyboard.press("ArrowRight");
+  await expect(slider).toHaveAttribute("aria-valuenow", "77");
   await page.keyboard.press("End");
-  await expect(page.locator(".fl-reader")).not.toHaveAttribute("data-place", /^1:/);
+  await expect(slider).toHaveAttribute("aria-valuenow", "100");
+  await expect.poll(async () => {
+    const shown = await pageNow(page);
+    return shown.chapter === 1 && shown.page === shown.pages;
+  }).toBe(true);
   const where = await place(page);
   await page.waitForTimeout(400);
   await page.reload();
-  await expect(page.locator(".fl-reader")).toHaveAttribute("data-mode", "pages");
-  await expect(page.locator(".fl-reader")).toHaveAttribute("data-place", where!);
+  await expect(reader).toHaveAttribute("data-mode", "pages");
+  await expect(reader).toHaveAttribute("data-place", where!);
+  await expect(footer).toHaveCount(0);
 
-  // Scroll mode: the same footer and the same slider.
-  await page.getByRole("button", { name: "Switch to scroll" }).click();
-  await expect(page.locator(".fl-reader")).toHaveAttribute("data-mode", "scroll");
-  await expect(footer.getByRole("button", { name: "Switch to pages" })).toBeVisible();
-  // Scroll view: the chapter and percentage only.
-  await expect(footer.getByRole("button", { name: "Reading position" })).toHaveText(/^Chapter \d+ · \d+%$/);
-  await footer.getByRole("button", { name: "Reading position" }).click();
-  await expect(slider).toBeVisible();
-  await page.screenshot({ path: `${SHOTS}/scroll-controls.png` });
-  const scrollBox = (await slider.boundingBox())!;
-  await page.mouse.click(scrollBox.x + scrollBox.width * 0.02, scrollBox.y + scrollBox.height / 2);
-  await expect(page.locator(".fl-reader")).toHaveAttribute("data-place", /^1:/);
-  await expect.poll(() => placeShown(page)).toBe("ok");
+  await showControls(page);
+  await footer.getByRole("button", { name: "Switch to scroll" }).click();
+  await expect(reader).toHaveAttribute("data-mode", "scroll");
+  await expect(reader).toHaveAttribute("data-place", where!);
+  await expect(footer).toHaveCount(0);
+  await expect(page.locator(".fl-reader-progress")).toHaveCount(0);
+  const scroll = page.locator(".fl-reader-scroll");
+  await expect(scroll).toBeFocused();
+  const scrollTop = await scroll.evaluate((element) => element.scrollTop);
+  await tap(0.45, 0.4);
+  await expect(label).toHaveText(/^Chapter 1 · \d+%$/);
+  await expect(slider).toHaveAttribute("aria-valuenow", "100");
+  await expect(page.locator(".fl-reader-progress")).toBeVisible();
+  await tap(0.1, 0.5);
+  await expect(footer).toHaveCount(0);
+  expect(await scroll.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+
+  const trigger = page.getByRole("button", { name: "Show reading controls" });
+  await page.keyboard.press("Tab");
+  await expect(trigger).toBeFocused();
+  await expect(trigger).toHaveCSS("clip-path", "none");
+  await page.keyboard.press("Enter");
+  await expect(close).toBeFocused();
+  await slider.focus();
+  await page.keyboard.press("Home");
+  await expect(slider).toHaveAttribute("aria-valuenow", "0");
+  await expect(reader).toHaveAttribute("data-place", "1:0:0");
+  await expect(slider).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(slider).toHaveAttribute("aria-valuenow", "100");
+  await expect(reader).toHaveAttribute("data-place", where!);
+  const lastParagraph = scroll.locator(`[data-c="1"][data-p="${where!.split(":")[1]}"]`);
+  await expect.poll(async () => {
+    const paragraph = (await lastParagraph.boundingBox())!;
+    const topBar = (await page.locator(".fl-reader-top").boundingBox())!;
+    return paragraph.y + paragraph.height > topBar.y + topBar.height + 12;
+  }).toBe(true);
+  await page.screenshot({ path: SHOTS + "/scroll-controls.png" });
+  await page.keyboard.press("Escape");
+  await expect(footer).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  expect(errors).toEqual([]);
 });
 
 // Wide screens (owner, 2026-11-14): in landscape on a tablet or desktop the
@@ -348,6 +418,12 @@ test.describe("wide landscape screen", () => {
     await openInPages(page);
     await goToStart(page);
     const footer = page.locator(".fl-reader-bottom");
+    await expect(footer).toHaveCount(0);
+    const beforeControls = await page.locator(".fl-page-frame").boundingBox();
+    await page.mouse.click(1366 * 0.45, 1024 * 0.5);
+    await expect(footer).toHaveCSS("font-size", "12px");
+    await expect(page.getByRole("slider", { name: "Position in chapter" })).toHaveCSS("height", "36px");
+    expect(await page.locator(".fl-page-frame").boundingBox()).toEqual(beforeControls);
     const one = footer.getByRole("button", { name: "One page" });
     const two = footer.getByRole("button", { name: "Two pages" });
 
@@ -361,7 +437,7 @@ test.describe("wide landscape screen", () => {
     const frame = (await page.locator(".fl-page-frame").boundingBox())!;
     expect(head.x + head.width).toBeLessThanOrEqual(frame.x + frame.width / 2);
     // The footer names both pages showing.
-    await expect(footer.getByRole("button", { name: "Reading position" })).toHaveText(/^Ch 1 · 1–2\/\d+ · \d+%$/);
+    await expect(footer.locator(".fl-reader-bottom-place")).toHaveText(/^Ch 1 · 1–2\/\d+ · \d+%$/);
     await page.screenshot({ path: `${SHOTS}/pages-two.png` });
 
     // Read on, then switch to one page and back: the place stays on screen.
@@ -369,6 +445,7 @@ test.describe("wide landscape screen", () => {
     await page.waitForTimeout(400);
     const where = await place(page);
     expect(await placeShown(page)).toBe("ok");
+    await showControls(page);
     await one.click();
     await expect(one).toHaveAttribute("aria-pressed", "true");
     await expect(page.locator(".fl-pages")).toHaveAttribute("data-columns", "1");
@@ -385,6 +462,7 @@ test.describe("wide landscape screen", () => {
     await page.reload();
     await expect(page.locator(".fl-reader")).toHaveAttribute("data-mode", "pages");
     await expect(page.locator(".fl-pages")).toHaveAttribute("data-columns", "1");
+    await showControls(page);
     await expect(footer.getByRole("button", { name: "One page" })).toHaveAttribute("aria-pressed", "true");
     await footer.getByRole("button", { name: "Two pages" }).click();
 
@@ -401,6 +479,7 @@ test.describe("wide landscape screen", () => {
     expect(await place(page)).toBe(where);
 
     // Scroll mode has no page choice.
+    await showControls(page);
     await page.getByRole("button", { name: "Switch to scroll" }).click();
     await expect(footer.getByRole("group", { name: "Pages on screen" })).toHaveCount(0);
   });
@@ -409,7 +488,9 @@ test.describe("wide landscape screen", () => {
     await page.setViewportSize({ width: 844, height: 390 });
     await openInPages(page);
     await expect(page.locator(".fl-pages")).toHaveAttribute("data-columns", "1");
+    await showControls(page);
     await expect(page.locator(".fl-reader-bottom").getByRole("group", { name: "Pages on screen" })).toHaveCount(0);
+    await page.screenshot({ path: SHOTS + "/pages-landscape-controls.png" });
   });
 });
 
@@ -423,6 +504,7 @@ test.describe("iPhone Home Screen app with a short page box", () => {
   test("the footer does not add the home-bar space again, and the strip matches the book", async ({ page }) => {
     await page.addInitScript(() => Object.defineProperty(Navigator.prototype, "standalone", { get: () => true, configurable: true }));
     await openInPages(page);
+    await showControls(page);
     const root = page.locator("html");
     const footer = page.locator(".fl-reader-bottom");
     await expect.poll(() => root.evaluate((element) => element.style.getPropertyValue("--fl-vp-gap"))).toBe("59px");
@@ -432,7 +514,6 @@ test.describe("iPhone Home Screen app with a short page box", () => {
     const row = (await page.locator(".fl-reader-bottom-row").boundingBox())!;
     expect(Math.round(row.y + row.height)).toBe(873);
     await page.screenshot({ path: `${SHOTS}/home-screen-gap.png` });
-    await footer.getByRole("button", { name: "Reading position" }).click();
     await expect(page.locator(".fl-position-panel")).toBeVisible();
     await expect(footer).toHaveCSS("padding-bottom", "0px");
     await page.screenshot({ path: `${SHOTS}/home-screen-gap-controls.png` });
@@ -440,7 +521,7 @@ test.describe("iPhone Home Screen app with a short page box", () => {
     // The page behind the reader is the reading colour, and the library's again after.
     const readerColour = await page.locator(".fl-reader").evaluate((element) => getComputedStyle(element).backgroundColor);
     await expect(root).toHaveCSS("background-color", readerColour);
-    await footer.getByRole("button", { name: "Library" }).click();
+    await footer.getByRole("button", { name: "Library", exact: true }).click();
     await expect(page.locator(".fl-reader")).toHaveCount(0);
     expect(await root.getAttribute("data-reading-theme")).toBeNull();
   });
@@ -448,6 +529,7 @@ test.describe("iPhone Home Screen app with a short page box", () => {
   test("a browser tab of the same size keeps the designed spacing", async ({ page }) => {
     await openInPages(page);
     expect(await page.locator("html").evaluate((element) => element.style.getPropertyValue("--fl-vp-gap"))).toBe("");
+    await showControls(page);
     await expect(page.locator(".fl-reader-bottom")).toHaveCSS("padding-bottom", "14px");
   });
 });

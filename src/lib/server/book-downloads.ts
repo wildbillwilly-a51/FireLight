@@ -129,7 +129,7 @@ async function inboxFiles(root: string, userId: string, wanted?: string): Promis
   const results: IntakeBook[] = [];
   for await (const folder of intakeFolders(root)) {
     // Reserved FireLight job names never qualify for manual placement.
-    if (/^firelight-[0-9a-f-]{36}/i.test(folder)) continue;
+    if (/^firelight-(?:audio-)?[0-9a-f-]{36}/i.test(folder)) continue;
     const books = await readyIntakeBooks(root, folder).catch(() => null);
     for (const file of books ?? []) {
       if (wanted && file.id !== wanted) continue;

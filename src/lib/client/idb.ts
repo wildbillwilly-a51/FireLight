@@ -5,6 +5,7 @@ import type { ShelfEntry } from "../library/positions.ts";
 import type { ContentFormat, ManifestBook } from "../library/queries.ts";
 import type { Anchor } from "../reader/anchor.ts";
 import { mergeBookmarks, type Bookmark } from "../reader/marks.ts";
+import { EMPTY_MY_READS, type MyReadsOperation, type MyReadsSnapshot } from "../my-reads.ts";
 
 export type StoredChapter = {
   bookId: string;
@@ -174,6 +175,44 @@ export function kvGet<T>(key: string): Promise<T | undefined> {
 
 export async function kvSet(key: string, value: unknown): Promise<void> {
   await run(["kv"], "readwrite", (tx) => void tx.objectStore("kv").put(value, key));
+}
+
+/** Apply a small account-local change in one transaction across tabs. */
+export async function updateKv<T>(key: string, initial: T, update: (previous: T) => T): Promise<T> {
+  let result = initial;
+  await run(["kv"], "readwrite", (tx) => {
+    const store = tx.objectStore("kv");
+    const read = store.get(key);
+    read.onsuccess = () => {
+      const previous = (read.result as T | undefined) ?? initial;
+      result = update(previous);
+      if (result !== previous) store.put(result, key);
+    };
+  });
+  return result;
+}
+
+export type LocalMyReads = { confirmed: MyReadsSnapshot; pending: MyReadsOperation[] };
+const EMPTY_LOCAL_READS: LocalMyReads = { confirmed: EMPTY_MY_READS, pending: [] };
+const MY_READS_KEY = "my-reads-v1";
+
+export async function readMyReadsCache(): Promise<LocalMyReads> {
+  return await kvGet<LocalMyReads>(MY_READS_KEY) ?? EMPTY_LOCAL_READS;
+}
+
+/** Update the snapshot and queue atomically even with more than one open tab. */
+export async function writeMyReadsCache(update: (cache: LocalMyReads) => LocalMyReads): Promise<LocalMyReads> {
+  let result = EMPTY_LOCAL_READS;
+  await run(["kv"], "readwrite", (tx) => {
+    const store = tx.objectStore("kv");
+    const read = store.get(MY_READS_KEY);
+    read.onsuccess = () => {
+      const current = (read.result as LocalMyReads | undefined) ?? EMPTY_LOCAL_READS;
+      result = update(current);
+      if (result !== current) store.put(result, MY_READS_KEY);
+    };
+  });
+  return result;
 }
 
 export async function chaptersOf(bookId: string): Promise<StoredChapter[]> {

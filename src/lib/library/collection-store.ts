@@ -1,4 +1,4 @@
-import { canSee, type Reader } from "../accounts/users.ts";
+import { canSeeBook, type Reader } from "../accounts/users.ts";
 import { normalizeText } from "../books/identity.ts";
 import { transaction, type Database } from "../db/database.ts";
 import { stableId } from "../hash.ts";
@@ -6,6 +6,7 @@ import { SEED_COLLECTIONS, suggestCollection, type SuggestionBook } from "./coll
 import {
   BOOK_ID,
   COLLECTION_ID,
+  visibleCollections,
   type CollectionAction,
   type CollectionCatalog,
   type CollectionEdit,
@@ -38,7 +39,7 @@ function catalogBooks(db: Database, reader: Reader) {
     WHERE b.missing_since IS NULL AND s.missing_since IS NULL AND b.withdrawn_at IS NULL AND src.owner_user_id IS NULL
     ORDER BY b.title COLLATE NOCASE, b.id
   `).all(reader.id) as (SuggestionBook & { sourceId: string; archived: number; removed: number })[];
-  return rows.filter((book) => canSee(reader.sources, book.sourceId));
+  return rows.filter((book) => canSeeBook(reader, book.id, book.sourceId));
 }
 
 function reviewKey({ destination, bookId }: { destination: string; bookId: string }): string {
@@ -58,7 +59,8 @@ function pendingSuggestions(db: Database, books: ReturnType<typeof catalogBooks>
 export function collectionCatalog(db: Database, reader: Reader): CollectionCatalog {
   const books = catalogBooks(db, reader);
   const visible = new Set(books.map((book) => book.id));
-  const collections = listCollections(db).map((collection) => ({
+  const all = listCollections(db);
+  const collections = reader.managed ? visibleCollections(all, visible) : all.map((collection) => ({
     ...collection,
     members: collection.members.filter((member) => visible.has(member.bookId)),
   }));

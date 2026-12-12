@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sha256Hex } from "../src/lib/hash.ts";
-import { anchorAtFraction, bookProgress, isFinished, makeAnchor, placeAtProgress, resolveAnchor, type ChapterBlocks } from "../src/lib/reader/anchor.ts";
+import { anchorAtFraction, bookProgress, chapterSeekAnchor, isFinished, makeAnchor, resolveAnchor, type ChapterBlocks } from "../src/lib/reader/anchor.ts";
 import { chapterText } from "../src/lib/sources/fixture-source.ts";
 import { toBlocks, withoutDuplicateHeading } from "../src/lib/text/prose.ts";
 
@@ -59,20 +59,19 @@ test("book progress weights chapters by words", () => {
   assert.equal(isFinished(chapters, { chapter: 1, fraction: 1 }), false);
 });
 
-test("a share of the book maps back to the same chapter place", () => {
-  const chapters = [
-    { number: 2, words: 3000 },
-    { number: 1, words: 1000 },
-  ];
-  assert.equal(placeAtProgress([], 0.5), null);
-  assert.deepEqual(placeAtProgress(chapters, 0), { chapter: 1, fraction: 0 });
-  assert.deepEqual(placeAtProgress(chapters, 0.25), { chapter: 2, fraction: 0 });
-  assert.deepEqual(placeAtProgress(chapters, 0.625), { chapter: 2, fraction: 0.5 });
-  assert.deepEqual(placeAtProgress(chapters, 1), { chapter: 2, fraction: 1 });
-  assert.deepEqual(placeAtProgress(chapters, 7), { chapter: 2, fraction: 1 });
-  for (const progress of [0.1, 0.4, 0.9]) {
-    assert.ok(Math.abs(bookProgress(chapters, placeAtProgress(chapters, progress)) - progress) < 1e-9);
-  }
+test("chapter seeking advances inside a long paragraph and reaches both endpoints", () => {
+  const text = chapter("A sentence with a long paragraph. ".repeat(20).trim(), 7);
+  const start = chapterSeekAnchor(text, 0, ctx);
+  const step = chapterSeekAnchor(text, 0.01, ctx);
+  const end = chapterSeekAnchor(text, 1, ctx);
+  assert.deepEqual([start.chapter, start.paragraph, start.offset], [7, 0, 0]);
+  assert.equal(step.paragraph, 0);
+  assert.ok(step.offset > 0 && step.fraction < 0.02);
+  assert.equal(end.chapter, 7);
+  assert.equal(end.fraction, 1);
+  assert.equal(end.offset, text.blocks[0].kind === "paragraph" ? text.blocks[0].text.length : 0);
+  assert.equal(chapterSeekAnchor(chapter("A😀B"), 0.5, ctx).offset, 1);
+  assert.equal(chapterSeekAnchor({ ...text, blocks: [] }, 1, ctx).fraction, 0);
 });
 
 test("a share of a chapter lands at the start of its nearest paragraph", () => {

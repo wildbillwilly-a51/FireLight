@@ -80,7 +80,7 @@ export function HardcoverSettings({ onLibrary, onDiscover, onConnectionChanged }
     <div className="fl-app">
       <header className="fl-top">
         <div className="fl-top-row">
-          <button type="button" className="fl-text-button fl-back" onClick={onLibrary}>
+          <button type="button" className="fl-text-button fl-back" aria-label="Back to library" onClick={onLibrary}>
             <ChevronLeft size={20} aria-hidden /> Library
           </button>
           <h1>Hardcover connection</h1>

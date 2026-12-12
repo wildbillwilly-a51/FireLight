@@ -4,6 +4,8 @@
 // lets tests take the server "offline" and advance the sample library.
 //   POST /offline   every request to :3200 now fails at the connection
 //   POST /online    back to normal
+//   POST /auth/expire or /auth/restore   require or restore sign-in
+//   POST /stage/1   reset the sample library
 //   POST /stage/2   the sample library gains a chapter and revises one
 //   POST /user/<name>   the proxy signs requests in as <name> (empty: nobody)
 //   POST /grant/<user>/<source>, /revoke/<user>/<source>, /disable/<user>,
@@ -37,6 +39,7 @@ const { server, stageFile, booksDir, work } = startStandalone(APP, {
   ...(BOOKS
     ? {
         FIRELIGHT_SOURCES: "fixture,bookfiles",
+        FIRELIGHT_ALLOWED_USERS: "test-owner,reader-two,catalog-request-reader,another-catalog-reader",
         FIRELIGHT_BOOKS_SETTLE_SECONDS: "0",
         // A removed file's book leaves the library at once, to test devices keeping it.
         FIRELIGHT_BOOKS_MISSING_DAYS: "0",
@@ -47,6 +50,7 @@ const { server, stageFile, booksDir, work } = startStandalone(APP, {
 });
 if (BOOKS) writeBookFixtures(booksDir);
 let offline = false;
+let signInExpired = false;
 let user = "test-owner";
 
 await waitForHealth(`http://127.0.0.1:${APP}`);
@@ -56,6 +60,16 @@ http
     if (offline) {
       req.socket.destroy();
       return;
+    }
+    if (signInExpired) {
+      const url = new URL(req.url ?? "/", "http://localhost");
+      if (url.pathname === "/" && url.searchParams.has("sign-in")) {
+        // The test portal completes sign-in for an explicit navigation.
+        signInExpired = false;
+      } else if (url.pathname === "/" || url.pathname.startsWith("/api/")) {
+        res.writeHead(303, { Location: "/fixture-sign-in" }).end();
+        return;
+      }
     }
     const headers = { ...req.headers };
     for (const name of Object.keys(headers)) if (name.toLowerCase().startsWith("remote-")) delete headers[name];
@@ -78,12 +92,22 @@ http
   .createServer((req, res) => {
     if (req.method === "POST" && req.url === "/offline") offline = true;
     else if (req.method === "POST" && req.url === "/online") offline = false;
-    else if (req.method === "POST" && req.url === "/stage/2") writeFileSync(stageFile, "2");
+    else if (req.method === "POST" && req.url === "/auth/expire") signInExpired = true;
+    else if (req.method === "POST" && req.url === "/auth/restore") signInExpired = false;
+    else if (req.method === "POST" && (req.url === "/stage/1" || req.url === "/stage/2")) writeFileSync(stageFile, req.url.at(-1)!);
     else if (BOOKS && req.method === "POST" && req.url === "/books/upgrade") upgradeKeeper(booksDir);
     else if (BOOKS && req.method === "POST" && req.url === "/books/remove") removeAlone(booksDir);
     else if (BOOKS && req.method === "POST" && req.url === "/books/collections") writeCollectionFixtures(booksDir);
     else if (BOOKS && req.method === "GET" && req.url === "/books/queued") {
       res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(bookSearch.queued));
+      return;
+    }
+    else if (BOOKS && req.method === "GET" && req.url === "/audiobooks/queued") {
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(bookSearch.queuedAudio));
+      return;
+    }
+    else if (BOOKS && req.method === "GET" && req.url === "/books/queries") {
+      res.writeHead(200, { "Content-Type": "application/json" }).end(JSON.stringify(bookSearch.queries));
       return;
     }
     else if (!BOOKS && req.method === "GET" && req.url === "/book-search/fixture") {

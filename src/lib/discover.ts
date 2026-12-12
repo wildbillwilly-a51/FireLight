@@ -1,9 +1,10 @@
+import { browseFormat, type BrowseFormat } from "./browse-format.ts";
 import type { DiscoveryBook } from "./book-suggestions.ts";
 import { DEFAULT_EXPLORE, exploreFrom, exploreParams, type ExploreFilters, type ExploreTag } from "./explore.ts";
 
 export const DISCOVER_FEEDS = ["week", "month", "30", "90"] as const;
 const COLLECTION_KINDS = ["list", "prompt"] as const;
-export const DISCOVER_KINDS = ["book", "author", "series", ...COLLECTION_KINDS] as const;
+export const DISCOVER_KINDS = ["book", "audiobook", "author", "series", ...COLLECTION_KINDS] as const;
 export const DISCOVER_PREVIEW_LIMIT = 20;
 export const DISCOVER_PAGE_SIZE = 20;
 export const DISCOVER_PAGE_LIMIT = 20;
@@ -25,6 +26,8 @@ export type CollectionKind = typeof COLLECTION_KINDS[number];
 
 export type CatalogCard = DiscoveryBook & {
   ebookDate: string | null; owned: boolean;
+  ebookEdition?: boolean;
+  audioEdition?: { duration: number | null };
   catalogPages?: number; publishedYear?: number; rating?: number; ratingsCount?: number;
   listEntryId?: number; listPosition?: number; recommendations?: number;
 };
@@ -55,7 +58,11 @@ export type DiscoverView =
   | { tab: "feed"; feed: DiscoverFeed }
   | { tab: "search"; kind: DiscoverKind; query: string }
   | { tab: "subject"; kind: CatalogSubjectKind; id: number };
-export type DiscoverLocation = { view: DiscoverView; bookId?: number };
+export type DiscoverLocation = { view: DiscoverView; bookId?: number; format?: BrowseFormat };
+
+export function discoverFormat({ view, format }: DiscoverLocation): BrowseFormat {
+  return format ?? (view.tab === "search" && view.kind === "audiobook" ? "audio" : "all");
+}
 
 export function catalogId(value: string | null): number | null {
   if (!value || !/^[1-9]\d{0,9}$/.test(value)) return null;
@@ -87,25 +94,29 @@ export function discoverFrom(params: URLSearchParams): DiscoverLocation | null {
   const tab = params.get("discover");
   if (tab === null) return null;
   const bookId = catalogId(params.get("catalogBook")) ?? undefined;
+  const format = browseFormat(params.get("format"));
+  const selection = format === "all" ? { bookId } : { bookId, format };
   const feed = discoverFeed(params.get("feed"));
   const genre = discoverGenre(params.get("genre"));
   const kind = discoverKind(params.get("kind"));
   const query = discoverQuery(params.get("q"));
   const id = catalogId(params.get("id"));
-  if (tab === "feed" && feed) return { view: { tab, feed }, bookId };
-  if (tab === "genre" && genre) return { view: { tab, genre, hideOwned: params.get("hideOwned") === "yes" }, bookId };
-  if (tab === "explore") return { view: { tab, filters: exploreFrom(params) ?? DEFAULT_EXPLORE }, bookId };
-  if (tab === "featured") return { view: { tab: "collection", kind: "list", id: NPR_LIST_ID }, bookId };
-  if (tab === "collections") return { view: { tab, kind: collectionKind(kind) ?? "list" }, bookId };
+  if (tab === "feed" && feed) return { view: { tab, feed }, ...selection };
+  if (tab === "genre" && genre) return { view: { tab, genre, hideOwned: params.get("hideOwned") === "yes" }, ...selection };
+  if (tab === "explore") return { view: { tab, filters: exploreFrom(params) ?? DEFAULT_EXPLORE }, ...selection };
+  if (tab === "featured") return { view: { tab: "collection", kind: "list", id: NPR_LIST_ID }, ...selection };
+  if (tab === "collections") return { view: { tab, kind: collectionKind(kind) ?? "list" }, ...selection };
   const collection = collectionKind(kind);
-  if (tab === "collection" && collection && id) return { view: { tab, kind: collection, id }, bookId };
-  if (tab === "search" && kind && query) return { view: { tab, kind, query }, bookId };
-  if (tab === "subject" && (kind === "author" || kind === "series") && id) return { view: { tab, kind, id }, bookId };
-  return { view: { tab: tab === "saved" ? "saved" : "home" }, bookId };
+  if (tab === "collection" && collection && id) return { view: { tab, kind: collection, id }, ...selection };
+  if (tab === "search" && kind && query) return { view: { tab, kind, query }, ...selection };
+  if (tab === "subject" && (kind === "author" || kind === "series") && id) return { view: { tab, kind, id }, ...selection };
+  if (tab === "audiobooks") return { view: { tab: "home" }, bookId, format: format === "all" ? "audio" : format };
+  return { view: { tab: tab === "saved" ? tab : "home" }, ...selection };
 }
 
-export function discoverUrl({ view, bookId }: DiscoverLocation): string {
+export function discoverUrl({ view, bookId, format }: DiscoverLocation): string {
   const params = new URLSearchParams({ discover: view.tab });
+  if (format && format !== "all") params.set("format", format);
   if (view.tab === "feed") params.set("feed", view.feed);
   if (view.tab === "genre") {
     params.set("genre", view.genre);

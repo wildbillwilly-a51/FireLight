@@ -97,22 +97,34 @@ test("stored reader settings are checked and clamped", () => {
   // Phase 2 settings (mode and size only) keep working, with the new defaults.
   assert.deepEqual(normalizeSettings({ mode: "pages", size: 20 }), { ...DEFAULT_SETTINGS, mode: "pages", size: 20 });
   const chosen = { mode: "pages", size: 16, theme: "sepia", font: "dyslexic", spacing: "airy", margins: "wide", justify: false, high: true, spread: false };
-  assert.deepEqual(normalizeSettings(chosen), chosen);
+  const { high, ...saved } = chosen;
+  assert.deepEqual(normalizeSettings({ ...saved, high }), { ...DEFAULT_SETTINGS, ...saved, contrast: "high" });
+  assert.equal(normalizeSettings({ contrast: "soft", high: true }).contrast, "soft");
+  assert.equal(normalizeSettings({ weight: "medium" }).weight, "medium");
   // Two pages on wide screens unless the reader chose one; settings saved before the choice existed get two.
   assert.equal(normalizeSettings({ mode: "pages" }).spread, true);
   assert.equal(normalizeSettings({ spread: "no" }).spread, true);
   assert.deepEqual(
-    normalizeSettings({ theme: "neon", font: "comic", spacing: 3, margins: "huge", justify: "yes", high: 1 }),
+    normalizeSettings({ theme: "neon", font: "comic", spacing: "loose", margins: "huge", justify: "yes", high: 1 }),
     DEFAULT_SETTINGS,
   );
+  assert.equal(normalizeSettings({ spacing: 1.734 }).spacing, 1.73);
+  assert.equal(normalizeSettings({ spacing: 3 }).spacing, 1.85);
+  assert.equal(normalizeSettings({ spacing: Infinity }).spacing, "normal");
+  assert.equal(normalizeSettings({ textSoftness: 12 }).textSoftness, 5);
+  assert.equal(normalizeSettings({ textSoftness: "3" }).textSoftness, 0);
 });
 
 test("display settings: theme follows the app until chosen; only layout changes re-open the view", () => {
   assert.equal(readingTheme(DEFAULT_SETTINGS, "dark"), "dark");
   assert.equal(readingTheme({ ...DEFAULT_SETTINGS, theme: "black" }, "light"), "black");
   const base = layoutKey(DEFAULT_SETTINGS);
-  assert.equal(layoutKey({ ...DEFAULT_SETTINGS, theme: "sepia", high: true }), base);
-  for (const change of [{ size: 19 }, { font: "lexend" }, { spacing: "tight" }, { margins: "wide" }, { justify: false }, { mode: "pages" }] as const) {
+  assert.equal(layoutKey({ ...DEFAULT_SETTINGS, theme: "sepia", contrast: "high" }), base);
+  assert.equal(layoutKey({ ...DEFAULT_SETTINGS, theme: "paper", contrast: "soft" }), base);
+  assert.equal(layoutKey({ ...DEFAULT_SETTINGS, textSoftness: 3 }), base);
+  assert.equal(layoutKey({ ...DEFAULT_SETTINGS, spacing: 1.62 }), base);
+  assert.equal(layoutKey({ ...DEFAULT_SETTINGS, font: "atkinson", weight: "medium" }), layoutKey({ ...DEFAULT_SETTINGS, font: "atkinson" }));
+  for (const change of [{ size: 19 }, { font: "lexend" }, { spacing: "tight" }, { spacing: 1.67 }, { margins: "wide" }, { justify: false }, { mode: "pages" }, { weight: "medium" }] as const) {
     assert.notEqual(layoutKey({ ...DEFAULT_SETTINGS, ...change }), base, JSON.stringify(change));
   }
   const style = readerStyle({ ...DEFAULT_SETTINGS, spacing: "airy", margins: "narrow", justify: false, font: "source" });
@@ -120,6 +132,10 @@ test("display settings: theme follows the app until chosen; only layout changes 
   assert.equal(style["--read-margin"], "16px");
   assert.equal(style["--read-align"], "left");
   assert.match(style["--font-prose"], /Source Serif 4/);
+  assert.equal(readerStyle({ ...DEFAULT_SETTINGS, weight: "medium" })["--read-weight"], "450");
+  assert.equal(readerStyle({ ...DEFAULT_SETTINGS, spacing: 1.67 })["--read-leading"], "1.67");
+  assert.equal(readerStyle(DEFAULT_SETTINGS)["--read-prose-text"], undefined);
+  assert.equal(readerStyle({ ...DEFAULT_SETTINGS, textSoftness: 5 })["--read-prose-text"], "color-mix(in srgb, var(--read-text), var(--read-bg) 25%)");
   // Every font's files are in public/fonts.
   for (const font of FONTS) for (const file of font.files) assert.ok(existsSync(new URL(`../public/fonts/${file}`, import.meta.url)), file);
 });

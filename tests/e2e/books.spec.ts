@@ -3,6 +3,7 @@
 // (scripts/book-fixtures.ts), including hostile and broken ones.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { showReadingControls } from "./reader-controls.ts";
 
 const CONTROL = "http://127.0.0.1:3401";
 const SHOTS = "test-results/screens";
@@ -205,7 +206,7 @@ test("book files appear in the library with author and size; broken and unsuppor
   await page.getByRole("button", { name: "Clear search" }).first().click();
   await page.getByRole("button", { name: /^Sort: / }).click();
   await page.getByRole("menuitemcheckbox", { name: "Only books on this device" }).click();
-  await page.getByRole("menuitem", { name: "Done" }).click();
+  await page.getByRole("menuitem", { name: "Close" }).click();
   await expect(tiles).toHaveCount(1);
   await expect(tiles.first()).toHaveAccessibleName(/^First Tide, /);
   await expect(page.getByRole("button", { name: /^Harbour Tales, / })).toHaveCount(0);
@@ -240,13 +241,16 @@ test("a book file downloads on its own, opens at its first chapter and reads in 
   await expect(page.locator("section.fl-chapter").first()).toBeVisible({ timeout: 30_000 });
   await expect.poll(() => topParagraph(page)).toBe("3:6");
   // Page view opens at the same place.
+  await showReadingControls(page);
   await page.getByRole("button", { name: "Switch to pages" }).click();
   await expect(page.locator(".fl-reader")).toHaveAttribute("data-place", /^3:6:/);
   await page.screenshot({ path: `${SHOTS}/books-reader-pages.png` });
+  await showReadingControls(page);
   await page.getByRole("button", { name: "Switch to scroll" }).click();
 
   // Offline: a cold start opens it at the saved place.
-  await page.getByRole("button", { name: "Library" }).click();
+  await showReadingControls(page);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   // A device that downloaded the book before covers existed gets the thumbnail on its next sync.
   expect(await storedCover(page, id, true)).toBe(true);
   await page.reload();
@@ -294,7 +298,8 @@ test("an upgraded edition keeps the place; an interrupted download keeps the old
   await readTo(page, 3, 8);
   const quote = ((await page.locator('[data-c="3"][data-p="8"]').textContent()) ?? "").slice(0, 24);
   expect(quote.length).toBe(24);
-  await page.getByRole("button", { name: "Library" }).click();
+  await showReadingControls(page);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await expect.poll(() => installed(page)).toEqual({ [id]: 4 });
 
   // The downloader replaces the file with a new edition (a foreword is added),
@@ -334,7 +339,8 @@ test("an upgraded edition keeps the place; an interrupted download keeps the old
   await expect(page.locator('[data-c="4"][data-p="0"]')).toHaveText("Chapter Two");
 
   // Reopened later, the place is still found in the new edition.
-  await page.getByRole("button", { name: "Library" }).click();
+  await showReadingControls(page);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await openTile(page, "The Lantern Keeper");
   await expect.poll(() => topParagraph(page)).toBe("4:8");
 });
@@ -343,7 +349,8 @@ test("a book removed from the folder stays readable on a device that has it, unt
   await page.goto("/");
   await openTile(page, "Alone");
   const id = bookIdOf(page);
-  await page.getByRole("button", { name: "Library" }).click();
+  await showReadingControls(page);
+  await page.getByRole("button", { name: "Library", exact: true }).click();
   await expect.poll(() => installed(page)).toMatchObject({ [id]: 2 });
   await control("books/remove");
   await syncNow(page);
@@ -353,7 +360,7 @@ test("a book removed from the folder stays readable on a device that has it, unt
   await openTile(page, "Alone");
   await expect(page.locator('[data-c="1"]').first()).toBeAttached();
   // Remove it from the device in its contents sheet.
-  await page.getByRole("button", { name: "Reading position" }).click();
+  await showReadingControls(page);
   await page.getByRole("button", { name: "Contents and bookmarks" }).click();
   await page.getByRole("button", { name: "Remove download from this device" }).click();
   await expect(page.getByRole("heading", { name: "Library", level: 1 })).toBeVisible();

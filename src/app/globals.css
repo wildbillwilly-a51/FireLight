@@ -97,7 +97,8 @@
 
 /* Shared reader and library theme tokens. */
 :root,
-html[data-theme="dark"] {
+html[data-theme="dark"]:not([data-reading-theme]),
+html:is([data-reading-theme="dark"], [data-reading-theme="black"]) {
   color-scheme: dark;
   --background: #242220;
   --panel: #2a2825;
@@ -116,7 +117,8 @@ html[data-theme="dark"] {
   --well-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.4);
 }
 
-html[data-theme="light"] {
+html[data-theme="light"]:not([data-reading-theme]),
+html:is([data-reading-theme="light"], [data-reading-theme="paper"], [data-reading-theme="sepia"], [data-reading-theme="sage"]) {
   color-scheme: light;
   --background: #eeebe5;
   --panel: #f8f6f2;
@@ -152,9 +154,13 @@ html[data-theme="light"] {
 
 /* Reading themes (background / text / high-contrast text). Used by the reader. */
 [data-reading-theme="light"] { --read-bg: #fbf9f5; --read-text: #24211d; --read-text-high: #000000; }
+[data-reading-theme="paper"] { --read-bg: #e5e3e0; --read-text: #24211d; --read-text-high: #000000; }
+[data-reading-theme="sage"] { --read-bg: #dce8dc; --read-text: #24211d; --read-text-high: #000000; }
 [data-reading-theme="sepia"] { --read-bg: #f3e9d6; --read-text: #4a3b2a; --read-text-high: #22180c; }
 [data-reading-theme="dark"] { --read-bg: #242220; --read-text: #e4ded3; --read-text-high: #ffffff; }
 [data-reading-theme="black"] { --read-bg: #000000; --read-text: #c8c2b7; --read-text-high: #f4f4f4; }
+[data-reading-theme="dark"][data-contrast="soft"] { --read-text: #c3bdb3; }
+[data-reading-theme="black"][data-contrast="soft"] { --read-text: #b1aba2; }
 [data-reading-theme][data-contrast="high"] { --read-text: var(--read-text-high); }
 
 html {
@@ -166,11 +172,45 @@ html {
   touch-action: pan-x pan-y;
 }
 
-/* While a book is open the page behind it is the reading colour, so the strip
-   an iPhone Home Screen app can lose at the bottom (src/lib/home-screen-gap.ts)
-   matches the reader instead of showing the library's colour. */
+/* While a book is open, html and body both back the viewport with the page
+   colour, including the strip some iPhone Home Screen versions reserve. The
+   reader's sheets, controls and prompts inherit the same palette at the root. */
 html[data-reading-theme] {
-  background-color: var(--read-bg);
+  --background: var(--read-bg);
+}
+
+html[data-reading-theme="paper"] {
+  --panel: #e7e5e2;
+  --raised: #eae8e6;
+  --field: #dbd9d6;
+  --line: #cac8c5;
+  --muted: #4e4c48;
+}
+
+html[data-reading-theme="sepia"] {
+  --panel: #f4ebd9;
+  --raised: #f5eddd;
+  --field: #ebe0cd;
+  --line: #dbd1be;
+  --text: #4a3b2a;
+  --muted: #6f6150;
+}
+
+html[data-reading-theme="sage"] {
+  --panel: #dfeadf;
+  --raised: #e2ece2;
+  --field: #d3ded2;
+  --line: #c2ccc1;
+  --muted: #4d4d47;
+}
+
+html[data-reading-theme="black"] {
+  --panel: #10100f;
+  --raised: #1c1b1a;
+  --field: #090909;
+  --line: #2c2b28;
+  --text: #c8c2b7;
+  --muted: #a09b92;
 }
 
 /* The page itself has no safe-area padding: each bar adds the inset on its own
